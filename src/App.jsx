@@ -4037,6 +4037,18 @@ function AppInner() {
           }
         }
 
+        /* ===== 공정률: 판넬 세부 공정을 줄 아래로 펼치기 (블라인드) ===== */
+        @keyframes blindDown { from { opacity: 0; max-height: 0; } to { opacity: 1; max-height: 1600px; } }
+        .blind-open { overflow: hidden; animation: blindDown .35s ease; }
+        .blind-open .app-modal-overlay { backdrop-filter: none; -webkit-backdrop-filter: none; animation: none; }
+        .blind-open .app-modal-overlay > div,
+        .app-container.light-mode .blind-open .app-modal-overlay > div {
+          box-shadow: none !important; animation: none !important; border: none !important; border-radius: 0 !important;
+        }
+        .blind-open .prog-panel-wrap { flex: 0 1 auto !important; min-height: 0 !important; max-height: min(62vh, 620px); overflow: auto; }
+        .blind-open .prog-panel-wrap > div { position: static !important; inset: auto !important; overflow: visible !important; }
+        @media (prefers-reduced-motion: reduce) { .blind-open { animation: none; } }
+
         .app-container.light-mode .mobile-header .theme-toggle {
           background: rgba(255,255,255,.18) !important;
           border: 1px solid rgba(255,255,255,.45) !important;
@@ -4681,6 +4693,603 @@ function DashShipCombo({ value, onChange, options }) {
     </div>
   );
 }
+/* ---------------- 공정률: 판넬별 세부 공정 (엑셀 'PANEL 생산현황' 방식) ---------------- */
+const PANEL_STAGES = [
+  { k: "mat", label: "자재" },
+  { k: "arr", label: "어렌지" },
+  { k: "wire", label: "결선" },
+  { k: "tb", label: "파워/TB" },
+  { k: "insp", label: "검사" },
+  { k: "fin", label: "마무리" },
+  { k: "ship", label: "출고준비" },
+];
+const PANEL_STAGE_OPTIONS = ["미착수", "진행", "완료", "지연", "문제"];
+const PANEL_SHIP_OPTIONS = ["미착수", "진행", "완료", "출고완료", "지연", "문제"];
+// 공정률에 들어가는 단계 = 엑셀 수식(자재·어렌지·결선·파워TB 완료 수 ÷ 4)과 동일
+const PANEL_PCT_STAGES = ["mat", "arr", "wire", "tb"];
+// true 로 바꾸면 '자재·어렌지만 끝난 판넬'도 현재상태를 '진행'으로 표시 (엑셀 수식은 '미착수'로 나옴)
+const PANEL_STARTED_AS_PROGRESS = false;
+const PANEL_STATE_COLOR = {
+  "미착수": "#5E86A3", "진행": "#38BDF8", "완료": "#35D08C",
+  "출고완료": "#2DD4BF", "지연": "#F5A623", "문제": "#EF5350",
+};
+const PANEL_STATE_KEY = { "미착수": "idle", "진행": "prog", "완료": "done", "출고완료": "shipped", "지연": "delay", "문제": "problem" };
+
+function stageOptionsOf(k) { return k === "ship" ? PANEL_SHIP_OPTIONS : PANEL_STAGE_OPTIONS; }
+function stateColorOf(s) { return PANEL_STATE_COLOR[s] || "#5E86A3"; }
+
+function makePanel(rowId, name, order) {
+  return { id: uid("PNL"), rowId, name, st: {}, rev: "", owner: "", memo: "", check: "", order };
+}
+
+function comparePanels(a, b) {
+  const ao = Number(a.order) || 0;
+  const bo = Number(b.order) || 0;
+  if (ao !== bo) return ao - bo;
+  return String(a.name || "").localeCompare(String(b.name || ""), "ko", { numeric: true });
+}
+
+function panelPercent(p) {
+  const s = p.st || {};
+  if (s.ship === "출고완료") return 100;
+  const done = PANEL_PCT_STAGES.filter((k) => s[k] === "완료").length;
+  return Math.round((done / PANEL_PCT_STAGES.length) * 100);
+}
+
+function panelState(p) {
+  const s = p.st || {};
+  const vals = PANEL_STAGES.map((g) => s[g.k] || "미착수");
+  if (s.ship === "출고완료") return "출고완료";
+  if (vals.includes("문제")) return "문제";
+  if (vals.includes("지연")) return "지연";
+  if (panelPercent(p) >= 100) return "완료";
+  if (vals.includes("진행")) return "진행";
+  if (PANEL_STARTED_AS_PROGRESS && vals.includes("완료")) return "진행";
+  return "미착수";
+}
+
+// 공정 한 줄의 공정률/상태를 판넬들로부터 계산
+function rollupPanels(row, panels) {
+  const count = { total: panels.length, idle: 0, prog: 0, done: 0, shipped: 0, delay: 0, problem: 0 };
+  let sum = 0;
+  panels.forEach((p) => {
+    count[PANEL_STATE_KEY[panelState(p)]] += 1;
+    sum += panelPercent(p);
+  });
+  const percent = panels.length ? Math.round(sum / panels.length) : 0;
+  let status = "대기";
+  if (row.status === "보류") status = "보류";
+  else if (panels.length && count.shipped === panels.length) status = "납품완료";
+  else if (percent > 0 || count.prog + count.done + count.shipped + count.delay + count.problem > 0) status = "작업중";
+  return { percent, status, count };
+}
+
+// ship_issue_admin 에서 키 앞부분이 같은 것들을 1000건씩 끊어서 전부 가져오기
+async function fetchProgByPrefix(prefix) {
+  const all = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await supabase
+      .from("ship_issue_admin")
+      .select("key, value")
+      .like("key", `${prefix}%`)
+      .order("key", { ascending: true })
+      .range(from, from + 999);
+    if (error) throw error;
+    all.push(...(data || []));
+    if (!data || data.length < 1000) break;
+  }
+  return all;
+}
+
+// 입력칸: 글자를 다 쓰고 나갈 때(또는 Enter) 한 번만 저장
+function PanelTextInput({ value, onCommit, placeholder, style }) {
+  const [draft, setDraft] = useState(value || "");
+  const editingRef = useRef(false);
+  useEffect(() => { if (!editingRef.current) setDraft(value || ""); }, [value]);
+  const commit = () => {
+    editingRef.current = false;
+    const v = String(draft).trim();
+    if (v !== String(value || "")) onCommit(v);
+  };
+  return (
+    <input
+      value={draft}
+      placeholder={placeholder}
+      onFocus={() => { editingRef.current = true; }}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
+      style={{
+        height: 26, padding: "2px 6px", fontSize: 12, borderRadius: 6, outline: "none",
+        background: "#0B1C2C", border: "1px solid #1F3B54", color: "#E7EEF5", ...style,
+      }}
+    />
+  );
+}
+
+function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = false }) {
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState("all");
+  const [selected, setSelected] = useState([]);
+  const [quickName, setQuickName] = useState("");
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [pasteText, setPasteText] = useState("");
+  const [bulkStage, setBulkStage] = useState("wire");
+  const [bulkStatus, setBulkStatus] = useState("완료");
+  const fileRef = useRef(null);
+
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const roll = useMemo(() => rollupPanels(row, panels), [row, panels]);
+  const cnt = roll.count;
+  const issueCount = cnt.delay + cnt.problem;
+  const nextOrder = () => panels.reduce((m, p) => Math.max(m, Number(p.order) || 0), 0) + 1;
+
+  const visible = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return panels.filter((p) => {
+      if (q && !`${p.name} ${p.owner} ${p.memo} ${p.rev} ${p.check}`.toLowerCase().includes(q)) return false;
+      if (filter === "all") return true;
+      const s = panelState(p);
+      if (filter === "issue") return s === "지연" || s === "문제";
+      return s === filter;
+    });
+  }, [panels, search, filter]);
+
+  const selectedPanels = panels.filter((p) => selected.includes(p.id));
+  const allVisibleChecked = visible.length > 0 && visible.every((p) => selected.includes(p.id));
+
+  const setField = (p, key, v) => onSave([{ ...p, [key]: v }]);
+  const setStage = (p, k, v) => onSave([{ ...p, st: { ...(p.st || {}), [k]: v } }]);
+
+  // 순서대로 아직 안 끝난 첫 공정을 '완료'로
+  const advance = (p) => {
+    const s = p.st || {};
+    if (s.ship === "출고완료") return;
+    const next = PANEL_STAGES.find((g) => !["완료", "출고완료"].includes(s[g.k] || "미착수"));
+    if (next) setStage(p, next.k, "완료");
+  };
+
+  const addOne = () => {
+    const name = quickName.trim();
+    if (!name) return;
+    if (panels.some((p) => String(p.name).trim().toLowerCase() === name.toLowerCase())) {
+      alert("이미 같은 이름의 판넬이 있습니다.");
+      return;
+    }
+    onSave([makePanel(row.id, name, nextOrder())]);
+    setQuickName("");
+  };
+
+  const addMany = () => {
+    const names = pasteText.split(/\r?\n/).map((l) => l.split("\t")[0].trim()).filter(Boolean);
+    const exists = new Set(panels.map((p) => String(p.name).trim().toLowerCase()));
+    const seen = new Set();
+    let order = nextOrder() - 1;
+    const created = [];
+    names.forEach((n) => {
+      const key = n.toLowerCase();
+      if (exists.has(key) || seen.has(key)) return;
+      seen.add(key);
+      order += 1;
+      created.push(makePanel(row.id, n, order));
+    });
+    if (!created.length) { alert("새로 추가할 판넬이 없습니다. (이미 있는 이름은 제외됩니다)"); return; }
+    onSave(created);
+    setPasteText("");
+    setPasteOpen(false);
+  };
+
+  const applyBulk = () => {
+    if (!selectedPanels.length) return;
+    if (!stageOptionsOf(bulkStage).includes(bulkStatus)) {
+      alert(`'${PANEL_STAGES.find((g) => g.k === bulkStage).label}' 공정에는 '${bulkStatus}' 상태를 쓸 수 없습니다.`);
+      return;
+    }
+    onSave(selectedPanels.map((p) => ({ ...p, st: { ...(p.st || {}), [bulkStage]: bulkStatus } })));
+  };
+
+  const deleteSelected = () => {
+    if (!selectedPanels.length) return;
+    if (!window.confirm(`선택한 판넬 ${selectedPanels.length}개를 삭제할까요?`)) return;
+    onDelete(selectedPanels);
+    setSelected([]);
+  };
+
+  /* ---- 엑셀 불러오기 ('PANEL 생산현황' 시트 형식) ---- */
+  const importExcel = (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!window.XLSX) { alert("엑셀 기능을 불러오지 못했습니다. 새로고침 후 다시 시도해주세요."); return; }
+    const reader = new FileReader();
+    reader.onload = (evt) => {
+      try {
+        const wb = window.XLSX.read(new Uint8Array(evt.target.result), { type: "array" });
+        const norm = (v) => String(v ?? "").replace(/[\s\u00A0]/g, "").toUpperCase();
+
+        let picked = null;
+        for (const sheetName of wb.SheetNames) {
+          const data = window.XLSX.utils.sheet_to_json(wb.Sheets[sheetName], { header: 1, defval: "", raw: false, blankrows: false });
+          for (let r = 0; r < Math.min(data.length, 40); r++) {
+            const cells = (data[r] || []).map(norm);
+            const nameIdx = cells.findIndex((c) => c === "PANEL명" || c === "판넬명" || c === "패널명" || c === "PANEL" || c === "판넬");
+            if (nameIdx >= 0 && cells.some((c) => c.includes("어렌지") || c.includes("결선"))) {
+              picked = { data, hdr: r, cells, nameIdx };
+              break;
+            }
+          }
+          if (picked) break;
+        }
+        if (!picked) { alert("'PANEL명' 열과 공정(어렌지·결선) 열이 있는 시트를 찾지 못했습니다."); return; }
+
+        const find = (fn) => picked.cells.findIndex(fn);
+        const col = {
+          ship: find((c) => c === "호선"),
+          mat: find((c) => c.includes("자재")),
+          arr: find((c) => c.includes("어렌지")),
+          wire: find((c) => c.includes("결선")),
+          tb: find((c) => c.includes("파워") || c.includes("TB")),
+          insp: find((c) => c.includes("검사")),
+          fin: find((c) => c.includes("마무리")),
+          shipPrep: find((c) => c.includes("출고준비")),
+          rev: find((c) => c.includes("REV")),
+          owner: find((c) => c.includes("담당자")),
+          memo: find((c) => c.includes("메모")),
+          check: find((c) => c.includes("확인")),
+        };
+
+        const body = picked.data.slice(picked.hdr + 1);
+        const shipKey = String(row.ship || "").trim();
+        const byShip = col.ship >= 0 && shipKey ? body.filter((r) => String(r[col.ship] ?? "").trim() === shipKey) : [];
+        const useRows = byShip.length ? byShip : body;
+
+        const cell = (r, idx) => (idx >= 0 ? String(r[idx] ?? "").trim() : "");
+        const stat = (v, isShip) => {
+          const s = String(v ?? "").trim();
+          return (isShip ? PANEL_SHIP_OPTIONS : PANEL_STAGE_OPTIONS).includes(s) ? s : "미착수";
+        };
+
+        const parsed = new Map();
+        useRows.forEach((r) => {
+          const name = cell(r, picked.nameIdx);
+          if (!name) return;
+          parsed.set(name.toLowerCase(), {
+            name,
+            st: {
+              mat: stat(cell(r, col.mat)), arr: stat(cell(r, col.arr)), wire: stat(cell(r, col.wire)),
+              tb: stat(cell(r, col.tb)), insp: stat(cell(r, col.insp)), fin: stat(cell(r, col.fin)),
+              ship: stat(cell(r, col.shipPrep), true),
+            },
+            rev: cell(r, col.rev), owner: cell(r, col.owner), memo: cell(r, col.memo), check: cell(r, col.check),
+          });
+        });
+        if (!parsed.size) { alert("가져올 판넬 행이 없습니다."); return; }
+
+        const existing = new Map(panels.map((p) => [String(p.name).trim().toLowerCase(), p]));
+        let order = panels.reduce((m, p) => Math.max(m, Number(p.order) || 0), 0);
+        let overwrite = 0;
+        const list = [];
+        parsed.forEach((v, key) => {
+          const old = existing.get(key);
+          if (old) {
+            overwrite += 1;
+            const extra = {};
+            if (col.rev >= 0) extra.rev = v.rev;
+            if (col.owner >= 0) extra.owner = v.owner;
+            if (col.memo >= 0) extra.memo = v.memo;
+            if (col.check >= 0) extra.check = v.check;
+            list.push({ ...old, st: v.st, ...extra });
+          } else {
+            order += 1;
+            list.push({ ...makePanel(row.id, v.name, order), ...v });
+          }
+        });
+
+        const note = byShip.length ? `\n(엑셀의 '${shipKey}' 호선 행만 가져옵니다)` : "";
+        if (!window.confirm(
+          `엑셀에서 판넬 ${list.length}개를 불러옵니다.${note}\n\n이미 있는 같은 이름 ${overwrite}개는 엑셀 값으로 덮어씁니다.\n진행할까요?`
+        )) return;
+        onSave(list);
+      } catch (err) {
+        console.error("판넬 엑셀 불러오기 오류:", err);
+        alert("엑셀 파일을 처리하는 중 오류가 발생했습니다.");
+      }
+    };
+    reader.readAsArrayBuffer(file);
+  };
+
+  /* ---- 엑셀 내보내기 (원본 'PANEL 생산현황' 열 순서와 같게) ---- */
+  const exportExcel = () => {
+    if (!window.XLSX) { alert("엑셀 기능을 불러오지 못했습니다. 새로고침 후 다시 시도해주세요."); return; }
+    if (!panels.length) return;
+    const data = panels.map((p) => {
+      const s = p.st || {};
+      return {
+        "호선": row.ship || "",
+        "PANEL명": p.name,
+        "자재": s.mat || "미착수",
+        "어렌지": s.arr || "미착수",
+        "결선": s.wire || "미착수",
+        "파워 및 TB": s.tb || "미착수",
+        "검사": s.insp || "미착수",
+        "마무리 작업": s.fin || "미착수",
+        "출고준비": s.ship || "미착수",
+        "진행률": panelPercent(p) / 100,
+        "현재상태": panelState(p),
+        "최종 REV": p.rev || "",
+        "담당자": p.owner || "",
+        "메모": p.memo || "",
+        "확인": p.check || "",
+      };
+    });
+    const ws = window.XLSX.utils.json_to_sheet(data);
+    data.forEach((_, i) => { const c = ws[`J${i + 2}`]; if (c) c.z = "0%"; });
+    ws["!cols"] = [8, 26, 8, 8, 8, 10, 8, 10, 10, 8, 10, 10, 10, 24, 10].map((w) => ({ wch: w }));
+    const wb = window.XLSX.utils.book_new();
+    window.XLSX.utils.book_append_sheet(wb, ws, "PANEL 생산현황");
+    const safe = (v) => String(v || "").replace(/[\\/:*?"<>|]/g, "_");
+    window.XLSX.writeFile(wb, `MRO_판넬공정_${safe(row.ship)}${row.project ? `_${safe(row.project)}` : ""}_${nowStr().split(" ")[0]}.xlsx`);
+  };
+
+  const summary = [
+    { l: "전체", v: cnt.total, c: "#E7EEF5" },
+    { l: "완료", v: cnt.done, c: "#35D08C" },
+    { l: "진행", v: cnt.prog, c: "#38BDF8" },
+    { l: "출고", v: cnt.shipped, c: "#2DD4BF" },
+    { l: "지연·문제", v: issueCount, c: issueCount > 0 ? "#EF5350" : "#5E86A3" },
+    { l: "평균 공정률", v: `${roll.percent}%`, c: "#F5A623" },
+  ];
+  const filters = [
+    { id: "all", l: `전체 ${cnt.total}` },
+    { id: "미착수", l: `미착수 ${cnt.idle}` },
+    { id: "진행", l: `진행 ${cnt.prog}` },
+    { id: "완료", l: `완료 ${cnt.done}` },
+    { id: "출고완료", l: `출고완료 ${cnt.shipped}` },
+    { id: "issue", l: `지연·문제 ${issueCount}` },
+  ];
+  const btnSm = { padding: "6px 12px", fontSize: 12 };
+  const selStyle = { height: 30, background: "#0B1C2C", border: "1px solid #274460", color: "#C9DAE8", borderRadius: 7, padding: "0 6px", fontSize: 12, outline: "none" };
+
+  return (
+    <div
+      className="app-modal-overlay"
+      onMouseDown={(e) => { if (!inline && e.target === e.currentTarget) onClose(); }}
+      style={inline ? undefined : { position: "fixed", inset: 0, background: "rgba(6,14,22,0.82)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 320, padding: 12 }}
+    >
+      <div style={inline
+        ? { width: "100%", display: "flex", flexDirection: "column", background: "transparent", padding: 0 }
+        : { width: "min(1260px, 98vw)", maxHeight: "94vh", display: "flex", flexDirection: "column", background: "#0F2233", border: "1px solid #38BDF866", borderRadius: 14, padding: 18 }}>
+        {/* 제목 */}
+        <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12, marginBottom: 12, flexShrink: 0 }}>
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontSize: 17, fontWeight: 800, color: "#7DD3FC" }}>
+              🧩 판넬별 공정 · {row.ship || "-"}{row.project ? ` / ${row.project}` : ""}
+            </div>
+            <div style={{ fontSize: 11.5, color: "#7F97AC", marginTop: 3 }}>
+              {row.vendor || "업체 미지정"}{row.due ? ` · 납기 ${row.due}` : ""} · 공정률 = (자재·어렌지·결선·파워TB 완료 수 ÷ 4), 출고완료면 100%
+            </div>
+          </div>
+          <button type="button" onClick={onClose} aria-label="닫기"
+            style={{ background: "none", border: "none", color: "#7F97AC", cursor: "pointer", padding: 4, display: "flex" }}>
+            {inline ? <span style={{ fontSize: 12, fontWeight: 700, whiteSpace: "nowrap" }}>▲ 접기</span> : <X size={22} />}
+          </button>
+        </div>
+
+        {/* 요약 (엑셀 상단 요약과 같은 항목) */}
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(6, minmax(0, 1fr))", gap: 8, marginBottom: 10, flexShrink: 0 }}>
+          {summary.map((s) => (
+            <div key={s.l} style={{ background: "#0B1C2C", border: "1px solid #1F3B54", borderRadius: 9, padding: "6px 10px" }}>
+              <div style={{ fontSize: 10.5, color: "#5E86A3" }}>{s.l}</div>
+              <div style={{ fontSize: 20, fontWeight: 800, color: s.c, fontFamily: "IBM Plex Mono", lineHeight: 1.2 }}>{s.v}</div>
+            </div>
+          ))}
+        </div>
+
+        {/* 판넬 추가 / 엑셀 */}
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 8, flexShrink: 0 }}>
+          <input
+            value={quickName}
+            onChange={(e) => setQuickName(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addOne(); } }}
+            placeholder="판넬명 입력 후 Enter (예: LGSP-1)"
+            style={{ ...inputStyle, width: 250, height: 34, padding: "4px 10px", fontSize: 13 }}
+          />
+          <Btn onClick={addOne} style={btnSm}><Plus size={14} />추가</Btn>
+          <Btn variant="subtle" onClick={() => setPasteOpen((v) => !v)} style={btnSm}>📋 여러 개 붙여넣기</Btn>
+          <input ref={fileRef} type="file" accept=".xlsx,.xls" style={{ display: "none" }} onChange={importExcel} />
+          <Btn variant="subtle" onClick={() => fileRef.current && fileRef.current.click()} style={btnSm}><Upload size={14} />엑셀 불러오기</Btn>
+          <Btn variant="subtle" onClick={exportExcel} disabled={!panels.length} style={btnSm}><Download size={14} />엑셀 내보내기</Btn>
+          <div style={{ position: "relative", marginLeft: "auto" }}>
+            <Search size={12} color="#5E86A3" style={{ position: "absolute", left: 8, top: "50%", transform: "translateY(-50%)", pointerEvents: "none" }} />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="판넬 · 담당자 · 메모 검색"
+              style={{ background: "#0B1C2C", border: "1px solid #315775", color: "#E7EEF5", padding: "5px 10px 5px 25px", borderRadius: 7, fontSize: 12, outline: "none", width: 190 }}
+            />
+          </div>
+        </div>
+
+        {pasteOpen && (
+          <div style={{ marginBottom: 8, padding: 10, background: "#0B1C2C", border: "1px solid #274460", borderRadius: 9, flexShrink: 0 }}>
+            <div style={{ fontSize: 11.5, color: "#7F97AC", marginBottom: 6 }}>
+              엑셀에서 판넬명 열을 복사해서 붙여넣으세요. 한 줄에 판넬 하나씩 추가됩니다. (이미 있는 이름은 건너뜁니다)
+            </div>
+            <textarea
+              value={pasteText}
+              onChange={(e) => setPasteText(e.target.value)}
+              rows={5}
+              placeholder={"LGSP-1\nLGSP-2S\nLGSP-2P"}
+              style={{ ...inputStyle, resize: "vertical", fontSize: 13 }}
+            />
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 8 }}>
+              <Btn variant="ghost" onClick={() => setPasteOpen(false)} style={btnSm}>닫기</Btn>
+              <Btn onClick={addMany} style={btnSm}>판넬 추가</Btn>
+            </div>
+          </div>
+        )}
+
+        {/* 필터 */}
+        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", marginBottom: 8, flexShrink: 0 }}>
+          {filters.map((f) => {
+            const on = filter === f.id;
+            const c = f.id === "all" ? "#9FB4C7" : f.id === "issue" ? "#EF5350" : stateColorOf(f.id);
+            return (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setFilter(f.id)}
+                style={{
+                  padding: "4px 11px", borderRadius: 7, fontSize: 11.5, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap",
+                  border: `1px solid ${on ? c : "#1F3B54"}`, background: on ? `${c}22` : "#0B1C2C", color: on ? c : "#7F97AC",
+                }}
+              >{f.l}</button>
+            );
+          })}
+        </div>
+
+        {/* 여러 개 한 번에 변경 */}
+        {selectedPanels.length > 0 && (
+          <div style={{
+            display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 8, padding: "8px 12px", flexShrink: 0,
+            background: "#3B82F61a", border: "1px solid #3B82F666", borderRadius: 9,
+          }}>
+            <b style={{ color: "#7DB4FF", fontSize: 12.5 }}>선택 {selectedPanels.length}개</b>
+            <select value={bulkStage} onChange={(e) => setBulkStage(e.target.value)} style={selStyle}>
+              {PANEL_STAGES.map((g) => <option key={g.k} value={g.k}>{g.label}</option>)}
+            </select>
+            <span style={{ color: "#7F97AC", fontSize: 12 }}>공정을</span>
+            <select value={bulkStatus} onChange={(e) => setBulkStatus(e.target.value)} style={selStyle}>
+              {PANEL_SHIP_OPTIONS.map((o) => <option key={o} value={o}>{o}</option>)}
+            </select>
+            <Btn onClick={applyBulk} style={btnSm}>적용</Btn>
+            <Btn variant="danger" onClick={deleteSelected} style={{ ...btnSm, marginLeft: "auto" }}><Trash2 size={13} />선택 삭제</Btn>
+            <Btn variant="ghost" onClick={() => setSelected([])} style={btnSm}>선택 해제</Btn>
+          </div>
+        )}
+
+        {/* 표 */}
+        {panels.length === 0 ? (
+          <div style={{ flex: 1, minHeight: 200 }}>
+            <EmptyState icon={ScanLine} text="등록된 판넬이 없습니다. 위에서 판넬명을 입력하거나, 붙여넣기 · 엑셀 불러오기로 한 번에 등록하세요." color="#5E86A3" />
+          </div>
+        ) : (
+          <div className="prog-panel-wrap" style={{ position: "relative", flex: 1, minHeight: 260, border: "1px solid #1F3B54", borderRadius: 9, background: "#091827" }}>
+            <div style={{ position: "absolute", inset: 0, overflow: "auto" }}>
+              <table style={{ width: "100%", minWidth: 1120 }}>
+                <thead style={{ position: "sticky", top: 0, zIndex: 2, background: "#0B1C2C" }}>
+                  <tr style={{ color: "#5E86A3", fontSize: 11.5 }}>
+                    <th style={{ width: 32, textAlign: "center", padding: "6px 4px" }}>
+                      <input
+                        type="checkbox"
+                        checked={allVisibleChecked}
+                        onChange={(e) => setSelected(e.target.checked ? Array.from(new Set([...selected, ...visible.map((p) => p.id)])) : selected.filter((id) => !visible.some((p) => p.id === id)))}
+                      />
+                    </th>
+                    <th style={{ width: 34, textAlign: "center", padding: "6px 2px" }}>No</th>
+                    <th style={{ minWidth: 140 }}>판넬</th>
+                    {PANEL_STAGES.map((g) => <th key={g.k} style={{ width: 66, textAlign: "center", padding: "6px 2px" }}>{g.label}</th>)}
+                    <th style={{ minWidth: 130 }}>진행률</th>
+                    <th style={{ width: 70 }}>현재상태</th>
+                    <th style={{ width: 62 }}>최종 REV</th>
+                    <th style={{ width: 72 }}>담당자</th>
+                    <th style={{ width: 62 }}>확인</th>
+                    <th style={{ minWidth: 130 }}>메모</th>
+                    <th style={{ width: 30 }}></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {visible.map((p, idx) => {
+                    const st = p.st || {};
+                    const pct = panelPercent(p);
+                    const state = panelState(p);
+                    const sc = stateColorOf(state);
+                    const sel = selected.includes(p.id);
+                    return (
+                      <tr key={p.id} style={{ background: sel ? "rgba(59,130,246,0.10)" : undefined }}>
+                        <td style={{ textAlign: "center", padding: "3px 4px" }}>
+                          <input type="checkbox" checked={sel} onChange={() => setSelected((prev) => (prev.includes(p.id) ? prev.filter((x) => x !== p.id) : [...prev, p.id]))} />
+                        </td>
+                        <td style={{ textAlign: "center", color: "#5E86A3", fontFamily: "IBM Plex Mono", fontSize: 11, padding: "3px 2px" }}>{idx + 1}</td>
+                        <td style={{ padding: "3px 6px" }}>
+                          <PanelTextInput value={p.name} onCommit={(v) => { if (v) setField(p, "name", v); }} style={{ width: 150, fontWeight: 700, color: "#38BDF8" }} />
+                        </td>
+                        {PANEL_STAGES.map((g) => {
+                          const v = st[g.k] || "미착수";
+                          const c = stateColorOf(v);
+                          return (
+                            <td key={g.k} style={{ padding: "3px 2px", textAlign: "center" }}>
+                              <select
+                                value={v}
+                                onChange={(e) => setStage(p, g.k, e.target.value)}
+                                title={`${g.label}: ${v}`}
+                                style={{
+                                  width: 62, height: 26, padding: "0 2px", borderRadius: 6, cursor: "pointer", fontSize: 11, fontWeight: 700,
+                                  textAlign: "center", textAlignLast: "center", appearance: "none", WebkitAppearance: "none", MozAppearance: "none",
+                                  color: c, background: v === "미착수" ? "#0B1C2C" : `${c}22`,
+                                  border: `1px solid ${v === "미착수" ? "#1F3B54" : `${c}77`}`, outline: "none",
+                                }}
+                              >
+                                {stageOptionsOf(g.k).map((o) => <option key={o} value={o}>{o}</option>)}
+                              </select>
+                            </td>
+                          );
+                        })}
+                        <td style={{ padding: "3px 6px" }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                            <div style={{ flex: 1, minWidth: 50, height: 8, borderRadius: 4, background: "#12293D", overflow: "hidden" }}>
+                              <div style={{ width: `${pct}%`, height: "100%", background: pct >= 100 ? "#35D08C" : "#3B82F6", transition: "width .2s ease" }} />
+                            </div>
+                            <b style={{ width: 38, textAlign: "right", fontFamily: "IBM Plex Mono", fontSize: 12, color: pct >= 100 ? "#35D08C" : "#E7EEF5" }}>{pct}%</b>
+                            <button
+                              type="button"
+                              onClick={() => advance(p)}
+                              disabled={st.ship === "출고완료"}
+                              title="다음 공정 완료 처리 (순서대로 한 단계씩)"
+                              style={{ width: 22, height: 22, borderRadius: 6, border: "1px solid #35D08C77", background: "#35D08C1a", color: "#35D08C", cursor: "pointer", fontSize: 12, padding: 0, opacity: st.ship === "출고완료" ? 0.35 : 1 }}
+                            >✓</button>
+                          </div>
+                        </td>
+                        <td style={{ padding: "3px 6px" }}>
+                          <span style={{ fontSize: 11, fontWeight: 700, padding: "2px 8px", borderRadius: 999, color: sc, background: `${sc}1f`, whiteSpace: "nowrap" }}>{state}</span>
+                        </td>
+                        <td style={{ padding: "3px 4px" }}><PanelTextInput value={p.rev} onCommit={(v) => setField(p, "rev", v)} placeholder="X-1" style={{ width: 54 }} /></td>
+                        <td style={{ padding: "3px 4px" }}><PanelTextInput value={p.owner} onCommit={(v) => setField(p, "owner", v)} style={{ width: 66 }} /></td>
+                        <td style={{ padding: "3px 4px" }}><PanelTextInput value={p.check} onCommit={(v) => setField(p, "check", v)} placeholder="선급" style={{ width: 54 }} /></td>
+                        <td style={{ padding: "3px 4px" }}><PanelTextInput value={p.memo} onCommit={(v) => setField(p, "memo", v)} style={{ width: "100%", minWidth: 120 }} /></td>
+                        <td style={{ padding: "3px 4px", textAlign: "center" }}>
+                          <button
+                            type="button"
+                            onClick={() => { if (window.confirm(`[${p.name}] 판넬을 삭제할까요?`)) { onDelete([p]); setSelected((prev) => prev.filter((x) => x !== p.id)); } }}
+                            title="삭제"
+                            style={{ background: "none", border: "none", color: "#EF5350", cursor: "pointer", padding: 3, display: "flex" }}
+                          ><Trash2 size={14} /></button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {visible.length === 0 && (
+                    <tr><td colSpan={17} style={{ textAlign: "center", padding: 24, color: "#5E86A3" }}>조건에 해당하는 판넬이 없습니다.</td></tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        <div style={{ marginTop: 8, fontSize: 11, color: "#5E86A3", flexShrink: 0 }}>
+          단계 칸을 누르면 상태 목록이 열립니다 · ✓ 버튼은 아직 안 끝난 첫 공정을 완료로 바꿉니다 · 입력은 바로 저장되고 모든 기기에 공유됩니다
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function Dashboard({ items, txs, loadCumulativeOutTxs, onDeleteTransactions, onSelectAlertItem }) {
   const [historyModal, setHistoryModal] = useState(null); // null | "in" | "out"
   const [shortageModal, setShortageModal] = useState(false);
@@ -5442,44 +6051,62 @@ const filteredTotalText = useMemo(() => {
       .sort((a, b) => b.lastTs - a.lastTs);
   }, [chartOutTxs, txs, boardDays]);
 
-  /* ---- 공정률 관리 (ship_issue_admin 테이블의 'prog:' 키에 저장 · 모든 기기 공유) ---- */
+  /* ---- 공정률 관리 (ship_issue_admin 테이블 · 모든 기기 공유)
+         prog:<공정id>         = 공정 한 줄 (호선/프로젝트/납기 ...)
+         pnl:<공정id>:<판넬id> = 그 공정에 속한 판넬 하나 (단계별 상태) ---- */
   const PROG_CACHE_KEY = "panel:progressCache";
+  const PROG_PANEL_CACHE_KEY = "panel:progressPanelCache";
   const PROG_STATUS = ["대기", "작업중", "납품완료", "보류"];
   const PROG_COLOR = { "대기": "#7F97AC", "작업중": "#38BDF8", "납품완료": "#35D08C", "보류": "#F5A623" };
   const PROG_BLANK = { id: "", ship: "", project: "", panel: "", vendor: "", due: "", status: "대기", percent: 0, memo: "" };
 
-  const [progRows, setProgRows] = useState(() => {
+  const readProgCache = (key) => {
     try {
-      const v = JSON.parse(localStorage.getItem(PROG_CACHE_KEY) || "[]");
+      const v = JSON.parse(localStorage.getItem(key) || "[]");
       return Array.isArray(v) ? v : [];
     } catch { return []; }
-  });
+  };
+
+  const [progRows, setProgRows] = useState(() => readProgCache(PROG_CACHE_KEY));
+  const [progPanels, setProgPanels] = useState(() => readProgCache(PROG_PANEL_CACHE_KEY));
   const [progForm, setProgForm] = useState(null);
+  const [panelModalId, setPanelModalId] = useState(null);
   const [progFilter, setProgFilter] = useState("active");
   const [progSearch, setProgSearch] = useState("");
   const [progSort, setProgSort] = useState("due");
   const [progDrafts, setProgDrafts] = useState({});
   const progSavingRef = useRef(0);
+  const progVerRef = useRef(0);
 
   useEffect(() => {
     try { localStorage.setItem(PROG_CACHE_KEY, JSON.stringify(progRows)); } catch {}
   }, [progRows]);
+  useEffect(() => {
+    try { localStorage.setItem(PROG_PANEL_CACHE_KEY, JSON.stringify(progPanels)); } catch {}
+  }, [progPanels]);
 
   const loadProgress = useCallback(async () => {
     if (!supabase) return;
+    const ver = progVerRef.current;
     try {
-      const { data, error } = await supabase
-        .from("ship_issue_admin")
-        .select("key, value")
-        .like("key", "prog:%");
-      if (error) throw error;
-      if (progSavingRef.current > 0) return; // 저장 중에는 덮어쓰지 않음
-      const list = (data || [])
-        .map((r) => {
-          try { return { id: String(r.key).slice(5), ...JSON.parse(r.value) }; } catch { return null; }
-        })
-        .filter(Boolean);
-      setProgRows(list);
+      const [rowData, panelData] = await Promise.all([fetchProgByPrefix("prog:"), fetchProgByPrefix("pnl:")]);
+      // 조회 도중 저장이 있었다면 옛 데이터로 덮어쓰지 않음
+      if (progSavingRef.current > 0 || progVerRef.current !== ver) return;
+      setProgRows(
+        rowData
+          .map((r) => {
+            try { return { id: String(r.key).slice(5), ...JSON.parse(r.value) }; } catch { return null; }
+          })
+          .filter(Boolean)
+      );
+      setProgPanels(
+        panelData
+          .map((r) => {
+            const parts = String(r.key).split(":");
+            try { return { id: parts[2], rowId: parts[1], ...JSON.parse(r.value) }; } catch { return null; }
+          })
+          .filter((p) => p && p.id && p.rowId)
+      );
     } catch (e) {
       console.warn("공정률 조회 실패:", e);
     }
@@ -5492,7 +6119,7 @@ const filteredTotalText = useMemo(() => {
   }, [loadProgress]);
 
   const saveProgRow = async (row) => {
-    const { id, ...rest } = row;
+    const { id, hasPanels, panelCount, roll, ...rest } = row;
     const payload = { ...rest, updatedAt: nowStr() };
     setProgRows((prev) =>
       prev.some((r) => r.id === id)
@@ -5501,6 +6128,7 @@ const filteredTotalText = useMemo(() => {
     );
     if (!supabase) return;
     progSavingRef.current += 1;
+    progVerRef.current += 1;
     try {
       const { error } = await supabase
         .from("ship_issue_admin")
@@ -5514,14 +6142,73 @@ const filteredTotalText = useMemo(() => {
     }
   };
 
-  const deleteProgRow = async (row) => {
-    if (!window.confirm(`[${row.ship || row.panel || "공정"}] 항목을 삭제할까요?`)) return;
-    setProgRows((prev) => prev.filter((r) => r.id !== row.id));
+  // 판넬 저장 (한 개든 여러 개든 한 번에)
+  const savePanels = async (list) => {
+    const stamped = list.map((p) => ({ ...p, updatedAt: nowStr() }));
+    setProgPanels((prev) => {
+      const map = new Map(prev.map((p) => [p.id, p]));
+      stamped.forEach((p) => map.set(p.id, p));
+      return Array.from(map.values());
+    });
     if (!supabase) return;
     progSavingRef.current += 1;
+    progVerRef.current += 1;
     try {
-      const { error } = await supabase.from("ship_issue_admin").delete().eq("key", `prog:${row.id}`);
-      if (error) throw error;
+      for (let i = 0; i < stamped.length; i += 200) {
+        const chunk = stamped.slice(i, i + 200).map((p) => {
+          const { id, rowId, ...rest } = p;
+          return { key: `pnl:${rowId}:${id}`, value: JSON.stringify(rest), updated_at: new Date().toISOString() };
+        });
+        const { error } = await supabase.from("ship_issue_admin").upsert(chunk, { onConflict: "key" });
+        if (error) throw error;
+      }
+    } catch (e) {
+      console.error("판넬 저장 오류:", e);
+      alert("판넬 저장에 실패했습니다. 다른 기기에는 반영되지 않았을 수 있어요.");
+    } finally {
+      progSavingRef.current -= 1;
+    }
+  };
+
+  const deletePanels = async (list) => {
+    const ids = new Set(list.map((p) => p.id));
+    setProgPanels((prev) => prev.filter((p) => !ids.has(p.id)));
+    if (!supabase) return;
+    progSavingRef.current += 1;
+    progVerRef.current += 1;
+    try {
+      const keys = list.map((p) => `pnl:${p.rowId}:${p.id}`);
+      for (let i = 0; i < keys.length; i += 100) {
+        const { error } = await supabase.from("ship_issue_admin").delete().in("key", keys.slice(i, i + 100));
+        if (error) throw error;
+      }
+    } catch (e) {
+      console.error("판넬 삭제 오류:", e);
+      alert("판넬 삭제에 실패했습니다.");
+      loadProgress();
+    } finally {
+      progSavingRef.current -= 1;
+    }
+  };
+
+  const deleteProgRow = async (row) => {
+    const mine = progPanels.filter((p) => p.rowId === row.id);
+    const msg = mine.length
+      ? `[${row.ship || row.panel || "공정"}] 공정과 등록된 판넬 ${mine.length}개를 모두 삭제할까요?`
+      : `[${row.ship || row.panel || "공정"}] 항목을 삭제할까요?`;
+    if (!window.confirm(msg)) return;
+    setProgRows((prev) => prev.filter((r) => r.id !== row.id));
+    setProgPanels((prev) => prev.filter((p) => p.rowId !== row.id));
+    if (panelModalId === row.id) setPanelModalId(null);
+    if (!supabase) return;
+    progSavingRef.current += 1;
+    progVerRef.current += 1;
+    try {
+      const keys = [`prog:${row.id}`, ...mine.map((p) => `pnl:${row.id}:${p.id}`)];
+      for (let i = 0; i < keys.length; i += 100) {
+        const { error } = await supabase.from("ship_issue_admin").delete().in("key", keys.slice(i, i + 100));
+        if (error) throw error;
+      }
     } catch (e) {
       console.error("공정률 삭제 오류:", e);
       alert("삭제에 실패했습니다.");
@@ -5560,7 +6247,7 @@ const filteredTotalText = useMemo(() => {
     return "#3B82F6";
   };
 
-  // 공정률 숫자를 바꾸면 상태도 자동 정리 (100% → 납품완료, 0% 초과 → 작업중)
+  // (판넬이 없는 공정만) 공정률 숫자를 바꾸면 상태도 자동 정리
   const commitProgPercent = (row, raw) => {
     const v = Math.min(100, Math.max(0, Math.round(Number(raw))));
     setProgDrafts((p) => { const n = { ...p }; delete n[row.id]; return n; });
@@ -5576,9 +6263,17 @@ const filteredTotalText = useMemo(() => {
     saveProgRow({ ...row, status, percent: status === "납품완료" ? 100 : row.percent });
   };
 
+  // (판넬이 있는 공정) 상태는 자동 계산 — '보류'만 수동으로 걸 수 있음
+  const setProgHold = (row, hold) => {
+    const raw = progRows.find((r) => r.id === row.id) || row;
+    saveProgRow({ ...raw, status: hold ? "보류" : "대기" });
+  };
+
+  const openProgEdit = (r) => setProgForm({ ...PROG_BLANK, ...(progRows.find((x) => x.id === r.id) || r) });
+
   const pf = (key) => (e) => setProgForm((p) => ({ ...p, [key]: e.target.value }));
 
-  const submitProgForm = async () => {
+  const submitProgForm = async (openPanels = false) => {
     const f = progForm;
     if (!String(f.ship).trim() && !String(f.panel).trim()) {
       alert("호선/공사명 또는 판넬명을 입력해주세요.");
@@ -5587,8 +6282,9 @@ const filteredTotalText = useMemo(() => {
     const percent = Math.min(100, Math.max(0, Math.round(Number(f.percent) || 0)));
     let status = f.status;
     if (percent >= 100) status = "납품완료";
+    const id = f.id || uid("PRG");
     await saveProgRow({
-      id: f.id || uid("PRG"),
+      id,
       ship: String(f.ship).trim(),
       project: String(f.project).trim(),
       panel: String(f.panel).trim(),
@@ -5600,10 +6296,36 @@ const filteredTotalText = useMemo(() => {
       createdAt: f.createdAt || nowStr(),
     });
     setProgForm(null);
+    if (openPanels) setPanelModalId(id);
   };
 
+  // 공정별 판넬 묶음 + 판넬이 있으면 공정률/상태를 판넬에서 자동 계산
+  const panelsByRow = useMemo(() => {
+    const m = {};
+    progPanels.forEach((p) => {
+      if (!m[p.rowId]) m[p.rowId] = [];
+      m[p.rowId].push(p);
+    });
+    Object.values(m).forEach((arr) => arr.sort(comparePanels));
+    return m;
+  }, [progPanels]);
+
+  const progView = useMemo(
+    () =>
+      progRows.map((r) => {
+        const list = panelsByRow[r.id] || [];
+        if (!list.length) return { ...r, hasPanels: false, panelCount: 0 };
+        const roll = rollupPanels(r, list);
+        return { ...r, percent: roll.percent, status: roll.status, hasPanels: true, panelCount: list.length, roll };
+      }),
+    [progRows, panelsByRow]
+  );
+
+  const panelModalRow = useMemo(() => progRows.find((r) => r.id === panelModalId) || null, [progRows, panelModalId]);
+  const progFormHasPanels = !!(progForm && progForm.id && (panelsByRow[progForm.id] || []).length);
+
   const progStats = useMemo(() => {
-    const open = progRows.filter((r) => r.status !== "납품완료");
+    const open = progView.filter((r) => r.status !== "납품완료");
     const avg = open.length
       ? Math.round(open.reduce((s, r) => s + (Number(r.percent) || 0), 0) / open.length)
       : 0;
@@ -5617,19 +6339,22 @@ const filteredTotalText = useMemo(() => {
       else if (d <= 7) soon += 1;
     });
     return {
-      total: progRows.length,
+      total: progView.length,
       open: open.length,
-      working: progRows.filter((r) => r.status === "작업중").length,
-      done: progRows.length - open.length,
-      hold: progRows.filter((r) => r.status === "보류").length,
+      working: progView.filter((r) => r.status === "작업중").length,
+      done: progView.length - open.length,
+      hold: progView.filter((r) => r.status === "보류").length,
       avg, soon, late,
     };
-  }, [progRows]);
+  }, [progView]);
 
   const progList = useMemo(() => {
     const q = progSearch.trim().toLowerCase();
-    const list = progRows.filter((r) => {
-      if (q && ![r.ship, r.project, r.panel, r.vendor, r.memo].some((v) => String(v || "").toLowerCase().includes(q))) return false;
+    const list = progView.filter((r) => {
+      if (q && ![r.ship, r.project, r.panel, r.vendor, r.memo].some((v) => String(v || "").toLowerCase().includes(q))) {
+        const inPanels = (panelsByRow[r.id] || []).some((p) => String(p.name || "").toLowerCase().includes(q));
+        if (!inPanels) return false;
+      }
       const open = r.status !== "납품완료";
       const d = progDday(r.due);
       if (progFilter === "active") return open;
@@ -5648,7 +6373,7 @@ const filteredTotalText = useMemo(() => {
       if (ad !== bd) return ad - bd;
       return dueKey(a) - dueKey(b);
     });
-  }, [progRows, progFilter, progSearch, progSort]);
+  }, [progView, panelsByRow, progFilter, progSearch, progSort]);
 
   const progShipOptions = useMemo(
     () => Array.from(new Set([
@@ -6257,10 +6982,12 @@ const filteredTotalText = useMemo(() => {
           {renderChrome("progress")}
 
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap", marginBottom: 10, flexShrink: 0 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, color: "#E7EEF5", fontSize: 14, fontWeight: 700 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, color: "#E7EEF5", fontSize: 14, fontWeight: 700, flexWrap: "wrap" }}>
               <span style={{ width: 3, height: 16, borderRadius: 3, background: "#35D08C", display: "inline-block" }} />
               📊 공정률 관리
-              <span style={{ color: "#5E86A3", fontSize: 10.5, fontWeight: 500 }}>숫자나 ＋/－ 로 바로 수정 · 모든 기기 공유</span>
+              <span style={{ color: "#5E86A3", fontSize: 10.5, fontWeight: 500 }}>
+                판넬이 여러 개면 '+ 판넬 등록' → 판넬별로 입력 · 모든 기기 공유
+              </span>
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
               <div style={{ position: "relative" }}>
@@ -6347,7 +7074,7 @@ const filteredTotalText = useMemo(() => {
           ) : (
             <div style={{ position: "relative", flex: 1, minHeight: 0, border: "1px solid #1F3B54", borderRadius: 9, background: "#091827" }}>
               <div style={{ position: "absolute", inset: 0, overflow: "auto" }}>
-                <table style={{ width: "100%", minWidth: 900 }}>
+                <table style={{ width: "100%", minWidth: 960 }}>
                   <thead style={{ position: "sticky", top: 0, zIndex: 1, background: "#0B1C2C" }}>
                     <tr style={{ color: "#5E86A3", fontSize: 11.5 }}>
                       <th style={{ width: 40, textAlign: "center" }}>No</th>
@@ -6356,28 +7083,88 @@ const filteredTotalText = useMemo(() => {
                       <th>판넬 / 아이템</th>
                       <th>작업업체</th>
                       <th style={{ width: 92 }}>납기</th>
-                      <th style={{ width: 96 }}>상태</th>
+                      <th style={{ width: 104 }}>상태</th>
                       <th style={{ minWidth: 250 }}>공정률</th>
                       <th style={{ width: 84, textAlign: "center" }}>관리</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {progList.map((r, idx) => {
+                    {progList.flatMap((row0) => (panelModalId === row0.id ? [row0, { __blind: true, id: `blind-${row0.id}`, rowId: row0.id }] : [row0])).map((r) => {
+                      if (r.__blind) {
+                        const open = progRows.find((x) => x.id === r.rowId);
+                        if (!open) return null;
+                        return (
+                          <tr key={r.id}>
+                            <td colSpan={9} style={{ padding: 0, background: "#0B1C2C", borderTop: "none" }}>
+                              <div className="blind-open" style={{ padding: "10px 12px 14px", borderLeft: "3px solid #38BDF8", borderBottom: "1px solid #1F3B54" }}>
+                                <ProgressPanelsModal
+                                  inline
+                                  row={open}
+                                  panels={panelsByRow[open.id] || []}
+                                  onSave={savePanels}
+                                  onDelete={deletePanels}
+                                  onClose={() => setPanelModalId(null)}
+                                />
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      }
+                      const idx = progList.findIndex((x) => x.id === r.id);
                       const pct = Number(r.percent) || 0;
                       const dd = progDdayView(r);
                       const barColor = progBarColor(r);
                       const draft = Object.prototype.hasOwnProperty.call(progDrafts, r.id) ? progDrafts[r.id] : pct;
                       const sc = PROG_COLOR[r.status] || "#7F97AC";
-                      const late = r.status !== "납품완료" && r.status !== "보류" && progDday(r.due) !== null && progDday(r.due) < 0;
+                      const dday = progDday(r.due);
+                      const late = r.status !== "납품완료" && r.status !== "보류" && dday !== null && dday < 0;
+                      const c = r.hasPanels ? r.roll.count : null;
                       return (
-                        <tr key={r.id} style={{ background: late ? "rgba(239,83,80,0.07)" : undefined, opacity: r.status === "납품완료" ? 0.7 : 1 }}>
+                        <tr
+                          key={r.id}
+                          onClick={r.hasPanels ? () => setPanelModalId((cur) => (cur === r.id ? null : r.id)) : undefined}
+                          title={r.hasPanels ? "눌러서 판넬별 세부 공정 보기" : undefined}
+                          style={{
+                            cursor: r.hasPanels ? "pointer" : "default",
+                            background: late ? "rgba(239,83,80,0.07)" : undefined,
+                            opacity: r.status === "납품완료" ? 0.7 : 1,
+                          }}
+                        >
                           <td style={{ textAlign: "center", color: "#5E86A3", fontFamily: "IBM Plex Mono", fontSize: 11 }}>{idx + 1}</td>
                           <td style={{ fontWeight: 700, color: "#38BDF8" }}>{r.ship || "-"}</td>
                           <td style={{ color: "#C9DAE8" }}>{r.project || "-"}</td>
                           <td>
-                            <div style={{ color: "#E7EEF5", fontWeight: 600 }}>{r.panel || "-"}</div>
-                            {r.memo && (
-                              <div title={r.memo} style={{ fontSize: 10.5, color: "#7F97AC", maxWidth: 220, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.memo}</div>
+                            {r.hasPanels ? (
+                              <div>
+                                <span style={{
+                                  display: "inline-flex", alignItems: "center", gap: 5, fontWeight: 700, fontSize: 12,
+                                  color: "#7DD3FC", background: "#38BDF81f", border: "1px solid #38BDF855", borderRadius: 7, padding: "2px 9px",
+                                }}>
+                                  🧩 판넬 {r.panelCount}개 {panelModalId === r.id ? "▲" : "▼"}
+                                </span>
+                                <div style={{ fontSize: 10.5, color: "#7F97AC", marginTop: 3, fontFamily: "IBM Plex Mono" }}>
+                                  출고 {c.shipped} · 완료 {c.done} · 진행 {c.prog}
+                                  {c.delay + c.problem > 0 && <span style={{ color: "#EF5350" }}> · 지연/문제 {c.delay + c.problem}</span>}
+                                </div>
+                              </div>
+                            ) : (
+                              <div>
+                                {r.panel && <div style={{ color: "#E7EEF5", fontWeight: 600 }}>{r.panel}</div>}
+                                {r.memo && (
+                                  <div title={r.memo} style={{ fontSize: 10.5, color: "#7F97AC", maxWidth: 220, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.memo}</div>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => setPanelModalId(r.id)}
+                                  title="이 공정에 판넬을 등록하고 판넬별로 진행률을 입력"
+                                  style={{
+                                    marginTop: r.panel || r.memo ? 3 : 0, padding: "2px 9px", borderRadius: 7, fontSize: 11, fontWeight: 700,
+                                    cursor: "pointer", background: "transparent", color: "#7DD3FC", border: "1px dashed #38BDF888",
+                                  }}
+                                >
+                                  + 판넬 등록
+                                </button>
+                              </div>
                             )}
                           </td>
                           <td style={{ color: "#9FB4C7" }}>{r.vendor || "-"}</td>
@@ -6385,55 +7172,81 @@ const filteredTotalText = useMemo(() => {
                             <div style={{ fontWeight: 800, color: dd.color, fontFamily: "IBM Plex Mono", fontSize: 13 }}>{dd.text}</div>
                             {dd.sub && <div style={{ fontSize: 10, color: "#5E86A3", fontFamily: "IBM Plex Mono" }}>{dd.sub}</div>}
                           </td>
-                          <td>
-                            <select
-                              value={r.status}
-                              onChange={(e) => changeProgStatus(r, e.target.value)}
-                              style={{
-                                background: `${sc}1f`, color: sc, border: `1px solid ${sc}66`, borderRadius: 7,
-                                padding: "3px 6px", fontSize: 11.5, fontWeight: 700, outline: "none", cursor: "pointer",
-                              }}
-                            >
-                              {PROG_STATUS.map((s) => <option key={s} value={s}>{s}</option>)}
-                            </select>
+                          <td onClick={(e) => e.stopPropagation()}>
+                            {r.hasPanels ? (
+                              <select
+                                value={r.status === "보류" ? "hold" : "auto"}
+                                onChange={(e) => setProgHold(r, e.target.value === "hold")}
+                                title="상태는 판넬 진행에 따라 자동 계산됩니다. 일시 중단은 '보류'"
+                                style={{
+                                  background: `${sc}1f`, color: sc, border: `1px solid ${sc}66`, borderRadius: 7,
+                                  padding: "3px 6px", fontSize: 11.5, fontWeight: 700, outline: "none", cursor: "pointer",
+                                }}
+                              >
+                                <option value="auto">{r.status === "보류" ? "자동 전환" : `${r.status} (자동)`}</option>
+                                <option value="hold">보류</option>
+                              </select>
+                            ) : (
+                              <select
+                                value={r.status}
+                                onChange={(e) => changeProgStatus(r, e.target.value)}
+                                style={{
+                                  background: `${sc}1f`, color: sc, border: `1px solid ${sc}66`, borderRadius: 7,
+                                  padding: "3px 6px", fontSize: 11.5, fontWeight: 700, outline: "none", cursor: "pointer",
+                                }}
+                              >
+                                {PROG_STATUS.map((s) => <option key={s} value={s}>{s}</option>)}
+                              </select>
+                            )}
                           </td>
                           <td>
-                            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                              <button
-                                type="button"
-                                onClick={() => commitProgPercent(r, pct - 5)}
-                                title="5% 줄이기"
-                                style={{ width: 22, height: 22, borderRadius: 6, border: "1px solid #274460", background: "#0B1C2C", color: "#9FB4C7", cursor: "pointer", fontSize: 14, lineHeight: 1, padding: 0 }}
-                              >－</button>
-                              <div style={{ flex: 1, minWidth: 80, height: 10, borderRadius: 5, background: "#12293D", overflow: "hidden" }}>
-                                <div style={{ width: `${pct}%`, height: "100%", background: barColor, transition: "width .25s ease" }} />
+                            {r.hasPanels ? (
+                              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                                <div style={{ flex: 1, minWidth: 110, height: 10, borderRadius: 5, background: "#12293D", overflow: "hidden", display: "flex" }}>
+                                  {[["shipped", "#2DD4BF"], ["done", "#35D08C"], ["prog", "#38BDF8"], ["delay", "#F5A623"], ["problem", "#EF5350"]].map(([k, col]) =>
+                                    c[k] ? <div key={k} style={{ width: `${(c[k] / c.total) * 100}%`, height: "100%", background: col }} /> : null
+                                  )}
+                                </div>
+                                <b style={{ width: 46, textAlign: "right", fontFamily: "IBM Plex Mono", fontSize: 14, color: barColor }}>{pct}%</b>
                               </div>
-                              <button
-                                type="button"
-                                onClick={() => commitProgPercent(r, pct + 5)}
-                                title="5% 올리기"
-                                style={{ width: 22, height: 22, borderRadius: 6, border: "1px solid #274460", background: "#0B1C2C", color: "#9FB4C7", cursor: "pointer", fontSize: 14, lineHeight: 1, padding: 0 }}
-                              >＋</button>
-                              <span style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
-                                <input
-                                  type="number" min="0" max="100"
-                                  value={draft}
-                                  onChange={(e) => setProgDrafts((p) => ({ ...p, [r.id]: e.target.value }))}
-                                  onBlur={(e) => commitProgPercent(r, e.target.value)}
-                                  onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
-                                  style={{
-                                    width: 52, height: 26, textAlign: "right", padding: "2px 6px", fontWeight: 800, fontSize: 13,
-                                    fontFamily: "IBM Plex Mono", background: "#0B1C2C", border: "1px solid #274460", borderRadius: 6, color: barColor, outline: "none",
-                                  }}
-                                />
-                                <span style={{ fontSize: 11, color: "#7F97AC" }}>%</span>
-                              </span>
-                            </div>
+                            ) : (
+                              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                                <button
+                                  type="button"
+                                  onClick={() => commitProgPercent(r, pct - 5)}
+                                  title="5% 줄이기"
+                                  style={{ width: 22, height: 22, borderRadius: 6, border: "1px solid #274460", background: "#0B1C2C", color: "#9FB4C7", cursor: "pointer", fontSize: 14, lineHeight: 1, padding: 0 }}
+                                >－</button>
+                                <div style={{ flex: 1, minWidth: 80, height: 10, borderRadius: 5, background: "#12293D", overflow: "hidden" }}>
+                                  <div style={{ width: `${pct}%`, height: "100%", background: barColor, transition: "width .25s ease" }} />
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => commitProgPercent(r, pct + 5)}
+                                  title="5% 올리기"
+                                  style={{ width: 22, height: 22, borderRadius: 6, border: "1px solid #274460", background: "#0B1C2C", color: "#9FB4C7", cursor: "pointer", fontSize: 14, lineHeight: 1, padding: 0 }}
+                                >＋</button>
+                                <span style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
+                                  <input
+                                    type="number" min="0" max="100"
+                                    value={draft}
+                                    onChange={(e) => setProgDrafts((p) => ({ ...p, [r.id]: e.target.value }))}
+                                    onBlur={(e) => commitProgPercent(r, e.target.value)}
+                                    onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
+                                    style={{
+                                      width: 52, height: 26, textAlign: "right", padding: "2px 6px", fontWeight: 800, fontSize: 13,
+                                      fontFamily: "IBM Plex Mono", background: "#0B1C2C", border: "1px solid #274460", borderRadius: 6, color: barColor, outline: "none",
+                                    }}
+                                  />
+                                  <span style={{ fontSize: 11, color: "#7F97AC" }}>%</span>
+                                </span>
+                              </div>
+                            )}
                           </td>
-                          <td style={{ textAlign: "center" }}>
+                          <td style={{ textAlign: "center" }} onClick={(e) => e.stopPropagation()}>
                             <button
                               type="button"
-                              onClick={() => setProgForm({ ...PROG_BLANK, ...r })}
+                              onClick={() => openProgEdit(r)}
                               style={{ padding: "3px 8px", borderRadius: 6, border: "1px solid #315775", background: "#122B40", color: "#8FCBE8", fontSize: 11, cursor: "pointer", marginRight: 4 }}
                             >수정</button>
                             <button
@@ -6522,6 +7335,16 @@ const filteredTotalText = useMemo(() => {
           )}
         </Card>
       </div>
+      {false && panelModalRow && (
+        <ProgressPanelsModal
+          row={panelModalRow}
+          panels={panelsByRow[panelModalRow.id] || []}
+          onSave={savePanels}
+          onDelete={deletePanels}
+          onClose={() => setPanelModalId(null)}
+        />
+      )}
+
       {progForm && (
         <div
           onClick={() => setProgForm(null)}
@@ -6553,50 +7376,75 @@ const filteredTotalText = useMemo(() => {
               <Field label="프로젝트">
                 <input style={inputStyle} list="prog-project-list" value={progForm.project} onChange={pf("project")} placeholder="예: LGSP" />
               </Field>
-              <Field label="판넬 / 아이템">
-                <input style={inputStyle} value={progForm.panel} onChange={pf("panel")} placeholder="예: SPARE PART" />
+              <Field label="판넬 / 아이템 (판넬이 하나일 때)">
+                <input
+                  style={inputStyle}
+                  value={progForm.panel}
+                  onChange={pf("panel")}
+                  placeholder={progFormHasPanels ? "판넬 등록됨 (아래 판넬 창에서 관리)" : "예: SPARE PART"}
+                />
               </Field>
               <Field label="작업업체">
-                <input style={inputStyle} list="prog-vendor-list" value={progForm.vendor} onChange={pf("vendor")} placeholder="예: 럭스코-생산" />
+                <input style={inputStyle} list="prog-vendor-list" value={progForm.vendor} onChange={pf("vendor")} placeholder="예: 울산에이원" />
               </Field>
               <Field label="계약 납기">
                 <input style={inputStyle} type="date" value={progForm.due} onChange={pf("due")} />
               </Field>
-              <Field label="상태">
-                <Select value={progForm.status} onChange={pf("status")} options={PROG_STATUS} />
-              </Field>
+              {!progFormHasPanels && (
+                <Field label="상태">
+                  <Select value={progForm.status} onChange={pf("status")} options={PROG_STATUS} />
+                </Field>
+              )}
             </div>
 
-            <div style={{ marginTop: 14 }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 6 }}>
-                <span style={{ fontSize: 13, color: "#9FB4C7", fontWeight: 600 }}>공정률</span>
-                <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                  <input
-                    type="number" min="0" max="100"
-                    value={progForm.percent}
-                    onChange={pf("percent")}
-                    style={{ ...inputStyle, width: 74, padding: "6px 8px", textAlign: "right", fontWeight: 800, color: "#35D08C" }}
-                  />
-                  <span style={{ color: "#7F97AC" }}>%</span>
-                </span>
+            {progFormHasPanels ? (
+              <div style={{
+                marginTop: 14, padding: "10px 12px", borderRadius: 9, fontSize: 12, lineHeight: 1.6,
+                background: "#38BDF812", border: "1px solid #38BDF844", color: "#9FD8F5",
+              }}>
+                🧩 이 공정은 판넬이 등록되어 있어서 <b>공정률과 상태가 판넬 진행에 따라 자동 계산</b>됩니다.
+                <div style={{ marginTop: 8 }}>
+                  <Btn
+                    variant="subtle"
+                    onClick={() => { const id = progForm.id; setProgForm(null); setPanelModalId(id); }}
+                    style={{ padding: "6px 12px", fontSize: 12 }}
+                  >
+                    🧩 판넬 창 열기
+                  </Btn>
+                </div>
               </div>
-              <input
-                type="range" min="0" max="100" step="5"
-                value={Math.min(100, Math.max(0, Number(progForm.percent) || 0))}
-                onChange={pf("percent")}
-                style={{ width: "100%" }}
-              />
-              <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
-                {[0, 25, 50, 75, 100].map((n) => (
-                  <button
-                    key={n}
-                    type="button"
-                    onClick={() => setProgForm((p) => ({ ...p, percent: n }))}
-                    style={{ flex: 1, padding: "4px 0", borderRadius: 6, border: "1px solid #274460", background: "#0B1C2C", color: "#9FB4C7", fontSize: 11.5, cursor: "pointer" }}
-                  >{n}%</button>
-                ))}
+            ) : (
+              <div style={{ marginTop: 14 }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 6 }}>
+                  <span style={{ fontSize: 13, color: "#9FB4C7", fontWeight: 600 }}>공정률 (판넬이 하나일 때 직접 입력)</span>
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                    <input
+                      type="number" min="0" max="100"
+                      value={progForm.percent}
+                      onChange={pf("percent")}
+                      style={{ ...inputStyle, width: 74, padding: "6px 8px", textAlign: "right", fontWeight: 800, color: "#35D08C" }}
+                    />
+                    <span style={{ color: "#7F97AC" }}>%</span>
+                  </span>
+                </div>
+                <input
+                  type="range" min="0" max="100" step="5"
+                  value={Math.min(100, Math.max(0, Number(progForm.percent) || 0))}
+                  onChange={pf("percent")}
+                  style={{ width: "100%" }}
+                />
+                <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
+                  {[0, 25, 50, 75, 100].map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      onClick={() => setProgForm((p) => ({ ...p, percent: n }))}
+                      style={{ flex: 1, padding: "4px 0", borderRadius: 6, border: "1px solid #274460", background: "#0B1C2C", color: "#9FB4C7", fontSize: 11.5, cursor: "pointer" }}
+                    >{n}%</button>
+                  ))}
+                </div>
               </div>
-            </div>
+            )}
 
             <div style={{ marginTop: 14 }}>
               <Field label="메모 (선택)">
@@ -6604,9 +7452,17 @@ const filteredTotalText = useMemo(() => {
               </Field>
             </div>
 
-            <div style={{ display: "flex", gap: 8, marginTop: 18 }}>
-              <Btn variant="ghost" style={{ flex: 1 }} onClick={() => setProgForm(null)}>취소</Btn>
-              <Btn style={{ flex: 2, background: "#35D08C", border: "1px solid #35D08C", color: "#0A1622" }} onClick={submitProgForm}>
+            <div style={{ display: "flex", gap: 8, marginTop: 18, flexWrap: "wrap" }}>
+              <Btn variant="ghost" style={{ flex: "1 1 80px" }} onClick={() => setProgForm(null)}>취소</Btn>
+              {!progFormHasPanels && (
+                <Btn variant="subtle" style={{ flex: "2 1 150px" }} onClick={() => submitProgForm(true)}>
+                  🧩 저장 후 판넬 등록
+                </Btn>
+              )}
+              <Btn
+                style={{ flex: "2 1 120px", background: "#35D08C", border: "1px solid #35D08C", color: "#0A1622" }}
+                onClick={() => submitProgForm(false)}
+              >
                 <CheckCircle2 size={16} />저장
               </Btn>
             </div>

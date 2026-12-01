@@ -4045,7 +4045,7 @@ function AppInner() {
         .app-container.light-mode .blind-open .app-modal-overlay > div {
           box-shadow: none !important; animation: none !important; border: none !important; border-radius: 0 !important;
         }
-        .blind-open .prog-panel-wrap { flex: 0 1 auto !important; min-height: 0 !important; max-height: min(62vh, 620px); overflow: auto; }
+        .blind-open .prog-panel-wrap { flex: 0 1 auto !important; min-height: 0 !important; max-height: min(74vh, 820px); overflow: auto; }
         .blind-open .prog-panel-wrap > div { position: static !important; inset: auto !important; overflow: visible !important; }
         @media (prefers-reduced-motion: reduce) { .blind-open { animation: none; } }
 
@@ -4807,6 +4807,61 @@ function PanelTextInput({ value, onCommit, placeholder, style }) {
   );
 }
 
+/* ---------- 공정 게이지 (칸을 눌러 거기까지 완료) ---------- */
+const GAUGE_DONE = ["완료", "출고완료"];
+
+// 앞에서부터 연속으로 끝난 공정 수
+function gaugeLevel(st) {
+  let n = 0;
+  for (const g of PANEL_STAGES) {
+    if (GAUGE_DONE.includes((st || {})[g.k])) n += 1;
+    else break;
+  }
+  return n;
+}
+
+// 칸 클릭 규칙
+//  · 안 끝난 칸 → 그 칸까지 전부 완료
+//  · 맨 끝 완료 칸을 다시 클릭 → 한 칸 되돌리기('진행')
+//  · 앞쪽 완료 칸 → 게이지를 그 칸까지로 낮춤 (뒤쪽 완료는 미착수)
+//  · 출고준비 칸: 완료 → 출고완료 → 진행(되돌리기)
+function gaugeClick(st, idx) {
+  const cur = { ...(st || {}) };
+  const last = PANEL_STAGES.length - 1;
+  const key = PANEL_STAGES[idx].k;
+  const val = cur[key] || "미착수";
+  const level = gaugeLevel(cur);
+
+  if (idx === last) {
+    if (val === "출고완료") { cur[key] = "진행"; return cur; }
+    if (val === "완료") { cur[key] = "출고완료"; return cur; }
+    PANEL_STAGES.forEach((g) => { cur[g.k] = "완료"; });
+    return cur;
+  }
+  if (idx + 1 === level) { cur[key] = "진행"; return cur; }
+  for (let j = 0; j <= idx; j++) cur[PANEL_STAGES[j].k] = "완료";
+  for (let j = idx + 1; j <= last; j++) {
+    if (GAUGE_DONE.includes(cur[PANEL_STAGES[j].k])) cur[PANEL_STAGES[j].k] = "미착수";
+  }
+  return cur;
+}
+
+function gaugeSegStyle(v) {
+  const base = {
+    flex: 1, minWidth: 0, height: 24, borderRadius: 5, padding: 0, cursor: "pointer",
+    fontSize: 10.5, fontWeight: 800, whiteSpace: "nowrap", overflow: "hidden", lineHeight: 1,
+  };
+  if (v === "완료") return { ...base, background: "#35D08C", color: "#07151F", border: "1px solid #35D08C" };
+  if (v === "출고완료") return { ...base, background: "#2DD4BF", color: "#07151F", border: "1px solid #2DD4BF" };
+  if (v === "진행") return {
+    ...base, color: "#7DD3FC", border: "1px solid #38BDF8",
+    background: "repeating-linear-gradient(45deg, #38BDF840 0 6px, #38BDF81c 6px 12px)",
+  };
+  if (v === "지연") return { ...base, background: "#F5A623", color: "#241500", border: "1px solid #F5A623" };
+  if (v === "문제") return { ...base, background: "#EF5350", color: "#FFFFFF", border: "1px solid #EF5350" };
+  return { ...base, background: "#0B1C2C", color: "#4E6B82", border: "1px solid #1F3B54" };
+}
+
 function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = false }) {
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("all");
@@ -4816,10 +4871,17 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
   const [pasteText, setPasteText] = useState("");
   const [bulkStage, setBulkStage] = useState("wire");
   const [bulkStatus, setBulkStatus] = useState("완료");
+  const [picker, setPicker] = useState(null); // { panelId, stageKey(null=전체), x, y }
+  const pickerRef = useRef(null);
+  pickerRef.current = picker;
   const fileRef = useRef(null);
 
   useEffect(() => {
-    const onKey = (e) => { if (e.key === "Escape") onClose(); };
+    const onKey = (e) => {
+      if (e.key !== "Escape") return;
+      if (pickerRef.current) setPicker(null);
+      else onClose();
+    };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
@@ -4842,16 +4904,36 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
 
   const selectedPanels = panels.filter((p) => selected.includes(p.id));
   const allVisibleChecked = visible.length > 0 && visible.every((p) => selected.includes(p.id));
+  const pickerPanel = picker ? panels.find((p) => p.id === picker.panelId) : null;
 
   const setField = (p, key, v) => onSave([{ ...p, [key]: v }]);
   const setStage = (p, k, v) => onSave([{ ...p, st: { ...(p.st || {}), [k]: v } }]);
 
-  // 순서대로 아직 안 끝난 첫 공정을 '완료'로
-  const advance = (p) => {
-    const s = p.st || {};
-    if (s.ship === "출고완료") return;
-    const next = PANEL_STAGES.find((g) => !["완료", "출고완료"].includes(s[g.k] || "미착수"));
-    if (next) setStage(p, next.k, "완료");
+  // 게이지 칸 클릭
+  const onGaugeClick = (p, idx) => {
+    const st = p.st || {};
+    const level = gaugeLevel(st);
+    const last = PANEL_STAGES.length - 1;
+    if (idx !== last && idx + 1 < level) {
+      const lost = PANEL_STAGES.slice(idx + 1).filter((g) => GAUGE_DONE.includes(st[g.k])).length;
+      if (lost > 0 && !window.confirm(
+        `[${p.name}] '${PANEL_STAGES[idx].label}'까지로 게이지를 낮춥니다.\n뒤쪽 완료 ${lost}개 공정이 '미착수'로 바뀝니다. 계속할까요?`
+      )) return;
+    }
+    onSave([{ ...p, st: gaugeClick(st, idx) }]);
+  };
+
+  const openPicker = (e, p, stageKey) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const r = e.currentTarget.getBoundingClientRect();
+    setPicker({ panelId: p.id, stageKey, x: r.left, y: r.bottom + 4 });
+  };
+
+  const setAllStages = (p, status) => {
+    const st = {};
+    PANEL_STAGES.forEach((g) => { st[g.k] = status; });
+    onSave([{ ...p, st }]);
   };
 
   const addOne = () => {
@@ -5036,14 +5118,6 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
     window.XLSX.writeFile(wb, `MRO_판넬공정_${safe(row.ship)}${row.project ? `_${safe(row.project)}` : ""}_${nowStr().split(" ")[0]}.xlsx`);
   };
 
-  const summary = [
-    { l: "전체", v: cnt.total, c: "#E7EEF5" },
-    { l: "완료", v: cnt.done, c: "#35D08C" },
-    { l: "진행", v: cnt.prog, c: "#38BDF8" },
-    { l: "출고", v: cnt.shipped, c: "#2DD4BF" },
-    { l: "지연·문제", v: issueCount, c: issueCount > 0 ? "#EF5350" : "#5E86A3" },
-    { l: "평균 공정률", v: `${roll.percent}%`, c: "#F5A623" },
-  ];
   const filters = [
     { id: "all", l: `전체 ${cnt.total}` },
     { id: "미착수", l: `미착수 ${cnt.idle}` },
@@ -5052,8 +5126,11 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
     { id: "출고완료", l: `출고완료 ${cnt.shipped}` },
     { id: "issue", l: `지연·문제 ${issueCount}` },
   ];
-  const btnSm = { padding: "6px 12px", fontSize: 12 };
-  const selStyle = { height: 30, background: "#0B1C2C", border: "1px solid #274460", color: "#C9DAE8", borderRadius: 7, padding: "0 6px", fontSize: 12, outline: "none" };
+  const btnSm = { padding: "3px 10px", fontSize: 11.5, height: 28 };
+  const selStyle = { height: 26, background: "#0B1C2C", border: "1px solid #274460", color: "#C9DAE8", borderRadius: 7, padding: "0 6px", fontSize: 12, outline: "none" };
+  const thS = { padding: "4px 6px", fontSize: 11, fontWeight: 600 };
+  const tdS = { padding: "2px 4px" };
+  const hintText = "공정률 = (자재·어렌지·결선·파워TB 완료 수 ÷ 4), 출고완료면 100%\n칸 클릭 = 거기까지 완료 · 마지막 완료 칸 다시 클릭 = 한 칸 되돌리기 · 우클릭 또는 ⋯ = 지연/문제 등 선택";
 
   return (
     <div
@@ -5064,78 +5141,22 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
       <div style={inline
         ? { width: "100%", display: "flex", flexDirection: "column", background: "transparent", padding: 0 }
         : { width: "min(1260px, 98vw)", maxHeight: "94vh", display: "flex", flexDirection: "column", background: "#0F2233", border: "1px solid #38BDF866", borderRadius: 14, padding: 18 }}>
-        {/* 제목 */}
-        <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12, marginBottom: 12, flexShrink: 0 }}>
-          <div style={{ minWidth: 0 }}>
-            <div style={{ fontSize: 17, fontWeight: 800, color: "#7DD3FC" }}>
+
+        {!inline && (
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 10, flexShrink: 0 }}>
+            <div style={{ fontSize: 16, fontWeight: 800, color: "#7DD3FC" }}>
               🧩 판넬별 공정 · {row.ship || "-"}{row.project ? ` / ${row.project}` : ""}
+              <span style={{ marginLeft: 10, fontSize: 11, fontWeight: 500, color: "#7F97AC" }}>{row.vendor || ""}{row.due ? ` · 납기 ${row.due}` : ""}</span>
             </div>
-            <div style={{ fontSize: 11.5, color: "#7F97AC", marginTop: 3 }}>
-              {row.vendor || "업체 미지정"}{row.due ? ` · 납기 ${row.due}` : ""} · 공정률 = (자재·어렌지·결선·파워TB 완료 수 ÷ 4), 출고완료면 100%
-            </div>
-          </div>
-          <button type="button" onClick={onClose} aria-label="닫기"
-            style={{ background: "none", border: "none", color: "#7F97AC", cursor: "pointer", padding: 4, display: "flex" }}>
-            {inline ? <span style={{ fontSize: 12, fontWeight: 700, whiteSpace: "nowrap" }}>▲ 접기</span> : <X size={22} />}
-          </button>
-        </div>
-
-        {/* 요약 (엑셀 상단 요약과 같은 항목) */}
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(6, minmax(0, 1fr))", gap: 8, marginBottom: 10, flexShrink: 0 }}>
-          {summary.map((s) => (
-            <div key={s.l} style={{ background: "#0B1C2C", border: "1px solid #1F3B54", borderRadius: 9, padding: "6px 10px" }}>
-              <div style={{ fontSize: 10.5, color: "#5E86A3" }}>{s.l}</div>
-              <div style={{ fontSize: 20, fontWeight: 800, color: s.c, fontFamily: "IBM Plex Mono", lineHeight: 1.2 }}>{s.v}</div>
-            </div>
-          ))}
-        </div>
-
-        {/* 판넬 추가 / 엑셀 */}
-        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 8, flexShrink: 0 }}>
-          <input
-            value={quickName}
-            onChange={(e) => setQuickName(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addOne(); } }}
-            placeholder="판넬명 입력 후 Enter (예: LGSP-1)"
-            style={{ ...inputStyle, width: 250, height: 34, padding: "4px 10px", fontSize: 13 }}
-          />
-          <Btn onClick={addOne} style={btnSm}><Plus size={14} />추가</Btn>
-          <Btn variant="subtle" onClick={() => setPasteOpen((v) => !v)} style={btnSm}>📋 여러 개 붙여넣기</Btn>
-          <input ref={fileRef} type="file" accept=".xlsx,.xls" style={{ display: "none" }} onChange={importExcel} />
-          <Btn variant="subtle" onClick={() => fileRef.current && fileRef.current.click()} style={btnSm}><Upload size={14} />엑셀 불러오기</Btn>
-          <Btn variant="subtle" onClick={exportExcel} disabled={!panels.length} style={btnSm}><Download size={14} />엑셀 내보내기</Btn>
-          <div style={{ position: "relative", marginLeft: "auto" }}>
-            <Search size={12} color="#5E86A3" style={{ position: "absolute", left: 8, top: "50%", transform: "translateY(-50%)", pointerEvents: "none" }} />
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="판넬 · 담당자 · 메모 검색"
-              style={{ background: "#0B1C2C", border: "1px solid #315775", color: "#E7EEF5", padding: "5px 10px 5px 25px", borderRadius: 7, fontSize: 12, outline: "none", width: 190 }}
-            />
-          </div>
-        </div>
-
-        {pasteOpen && (
-          <div style={{ marginBottom: 8, padding: 10, background: "#0B1C2C", border: "1px solid #274460", borderRadius: 9, flexShrink: 0 }}>
-            <div style={{ fontSize: 11.5, color: "#7F97AC", marginBottom: 6 }}>
-              엑셀에서 판넬명 열을 복사해서 붙여넣으세요. 한 줄에 판넬 하나씩 추가됩니다. (이미 있는 이름은 건너뜁니다)
-            </div>
-            <textarea
-              value={pasteText}
-              onChange={(e) => setPasteText(e.target.value)}
-              rows={5}
-              placeholder={"LGSP-1\nLGSP-2S\nLGSP-2P"}
-              style={{ ...inputStyle, resize: "vertical", fontSize: 13 }}
-            />
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 8 }}>
-              <Btn variant="ghost" onClick={() => setPasteOpen(false)} style={btnSm}>닫기</Btn>
-              <Btn onClick={addMany} style={btnSm}>판넬 추가</Btn>
-            </div>
+            <button type="button" onClick={onClose} aria-label="닫기"
+              style={{ background: "none", border: "none", color: "#7F97AC", cursor: "pointer", padding: 4, display: "flex" }}>
+              <X size={22} />
+            </button>
           </div>
         )}
 
-        {/* 필터 */}
-        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", marginBottom: 8, flexShrink: 0 }}>
+        {/* 한 줄 툴바: 필터 · 평균 · 추가 · 엑셀 · 검색 · 접기 */}
+        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", marginBottom: 6, flexShrink: 0 }}>
           {filters.map((f) => {
             const on = filter === f.id;
             const c = f.id === "all" ? "#9FB4C7" : f.id === "issue" ? "#EF5350" : stateColorOf(f.id);
@@ -5145,21 +5166,80 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
                 type="button"
                 onClick={() => setFilter(f.id)}
                 style={{
-                  padding: "4px 11px", borderRadius: 7, fontSize: 11.5, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap",
+                  padding: "3px 9px", borderRadius: 7, fontSize: 11, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap", height: 26,
                   border: `1px solid ${on ? c : "#1F3B54"}`, background: on ? `${c}22` : "#0B1C2C", color: on ? c : "#7F97AC",
                 }}
               >{f.l}</button>
             );
           })}
+
+          <span
+            title={hintText}
+            style={{
+              display: "inline-flex", alignItems: "center", gap: 6, padding: "0 10px", height: 26, borderRadius: 7,
+              border: "1px solid #1F3B54", background: "#0B1C2C", fontSize: 11, color: "#7F97AC", cursor: "help",
+            }}
+          >
+            평균
+            <span style={{ width: 64, height: 6, borderRadius: 3, background: "#12293D", overflow: "hidden", display: "inline-block" }}>
+              <span style={{ display: "block", width: `${roll.percent}%`, height: "100%", background: "#F5A623" }} />
+            </span>
+            <b style={{ color: "#F5A623", fontFamily: "IBM Plex Mono" }}>{roll.percent}%</b>
+            <span style={{ color: "#5E86A3" }}>ⓘ</span>
+          </span>
+
+          <input
+            value={quickName}
+            onChange={(e) => setQuickName(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addOne(); } }}
+            placeholder="판넬명 입력 후 Enter"
+            style={{ background: "#0B1C2C", border: "1px solid #315775", color: "#E7EEF5", padding: "0 10px", borderRadius: 7, fontSize: 12, outline: "none", width: 170, height: 28, marginLeft: "auto" }}
+          />
+          <Btn onClick={addOne} style={btnSm}><Plus size={13} />추가</Btn>
+          <Btn variant="subtle" onClick={() => setPasteOpen((v) => !v)} style={btnSm}>📋 붙여넣기</Btn>
+          <input ref={fileRef} type="file" accept=".xlsx,.xls" style={{ display: "none" }} onChange={importExcel} />
+          <Btn variant="subtle" onClick={() => fileRef.current && fileRef.current.click()} style={btnSm}><Upload size={13} />불러오기</Btn>
+          <Btn variant="subtle" onClick={exportExcel} disabled={!panels.length} style={btnSm}><Download size={13} />내보내기</Btn>
+          <div style={{ position: "relative" }}>
+            <Search size={12} color="#5E86A3" style={{ position: "absolute", left: 8, top: "50%", transform: "translateY(-50%)", pointerEvents: "none" }} />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="판넬 · 담당자 · 메모"
+              style={{ background: "#0B1C2C", border: "1px solid #315775", color: "#E7EEF5", padding: "0 10px 0 25px", borderRadius: 7, fontSize: 12, outline: "none", width: 160, height: 28 }}
+            />
+          </div>
+          {inline && (
+            <Btn variant="ghost" onClick={onClose} style={btnSm}>▲ 접기</Btn>
+          )}
         </div>
 
-        {/* 여러 개 한 번에 변경 */}
+        {pasteOpen && (
+          <div style={{ marginBottom: 6, padding: 8, background: "#0B1C2C", border: "1px solid #274460", borderRadius: 9, flexShrink: 0 }}>
+            <div style={{ fontSize: 11.5, color: "#7F97AC", marginBottom: 5 }}>
+              엑셀에서 판넬명 열을 복사해서 붙여넣으세요. 한 줄에 판넬 하나씩 추가됩니다. (이미 있는 이름은 건너뜁니다)
+            </div>
+            <textarea
+              value={pasteText}
+              onChange={(e) => setPasteText(e.target.value)}
+              rows={4}
+              placeholder={"LGSP-1\nLGSP-2S\nLGSP-2P"}
+              style={{ ...inputStyle, resize: "vertical", fontSize: 13 }}
+            />
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 6 }}>
+              <Btn variant="ghost" onClick={() => setPasteOpen(false)} style={btnSm}>닫기</Btn>
+              <Btn onClick={addMany} style={btnSm}>판넬 추가</Btn>
+            </div>
+          </div>
+        )}
+
+        {/* 선택한 판넬 한 번에 변경 */}
         {selectedPanels.length > 0 && (
           <div style={{
-            display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 8, padding: "8px 12px", flexShrink: 0,
+            display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 6, padding: "4px 10px", flexShrink: 0,
             background: "#3B82F61a", border: "1px solid #3B82F666", borderRadius: 9,
           }}>
-            <b style={{ color: "#7DB4FF", fontSize: 12.5 }}>선택 {selectedPanels.length}개</b>
+            <b style={{ color: "#7DB4FF", fontSize: 12 }}>선택 {selectedPanels.length}개</b>
             <select value={bulkStage} onChange={(e) => setBulkStage(e.target.value)} style={selStyle}>
               {PANEL_STAGES.map((g) => <option key={g.k} value={g.k}>{g.label}</option>)}
             </select>
@@ -5168,39 +5248,44 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
               {PANEL_SHIP_OPTIONS.map((o) => <option key={o} value={o}>{o}</option>)}
             </select>
             <Btn onClick={applyBulk} style={btnSm}>적용</Btn>
-            <Btn variant="danger" onClick={deleteSelected} style={{ ...btnSm, marginLeft: "auto" }}><Trash2 size={13} />선택 삭제</Btn>
+            <Btn variant="danger" onClick={deleteSelected} style={{ ...btnSm, marginLeft: "auto" }}><Trash2 size={12} />선택 삭제</Btn>
             <Btn variant="ghost" onClick={() => setSelected([])} style={btnSm}>선택 해제</Btn>
           </div>
         )}
 
         {/* 표 */}
         {panels.length === 0 ? (
-          <div style={{ flex: 1, minHeight: 200 }}>
-            <EmptyState icon={ScanLine} text="등록된 판넬이 없습니다. 위에서 판넬명을 입력하거나, 붙여넣기 · 엑셀 불러오기로 한 번에 등록하세요." color="#5E86A3" />
+          <div style={{ flex: 1, minHeight: 160 }}>
+            <EmptyState icon={ScanLine} text="등록된 판넬이 없습니다. 위에서 판넬명을 입력하거나, 붙여넣기 · 불러오기로 한 번에 등록하세요." color="#5E86A3" />
           </div>
         ) : (
           <div className="prog-panel-wrap" style={{ position: "relative", flex: 1, minHeight: 260, border: "1px solid #1F3B54", borderRadius: 9, background: "#091827" }}>
             <div style={{ position: "absolute", inset: 0, overflow: "auto" }}>
-              <table style={{ width: "100%", minWidth: 1120 }}>
+              <table style={{ width: "100%", minWidth: 1010 }}>
                 <thead style={{ position: "sticky", top: 0, zIndex: 2, background: "#0B1C2C" }}>
-                  <tr style={{ color: "#5E86A3", fontSize: 11.5 }}>
-                    <th style={{ width: 32, textAlign: "center", padding: "6px 4px" }}>
+                  <tr style={{ color: "#5E86A3" }}>
+                    <th style={{ ...thS, width: 28, textAlign: "center" }}>
                       <input
                         type="checkbox"
                         checked={allVisibleChecked}
                         onChange={(e) => setSelected(e.target.checked ? Array.from(new Set([...selected, ...visible.map((p) => p.id)])) : selected.filter((id) => !visible.some((p) => p.id === id)))}
                       />
                     </th>
-                    <th style={{ width: 34, textAlign: "center", padding: "6px 2px" }}>No</th>
-                    <th style={{ minWidth: 140 }}>판넬</th>
-                    {PANEL_STAGES.map((g) => <th key={g.k} style={{ width: 66, textAlign: "center", padding: "6px 2px" }}>{g.label}</th>)}
-                    <th style={{ minWidth: 130 }}>진행률</th>
-                    <th style={{ width: 70 }}>현재상태</th>
-                    <th style={{ width: 62 }}>최종 REV</th>
-                    <th style={{ width: 72 }}>담당자</th>
-                    <th style={{ width: 62 }}>확인</th>
-                    <th style={{ minWidth: 130 }}>메모</th>
-                    <th style={{ width: 30 }}></th>
+                    <th style={{ ...thS, width: 30, textAlign: "center" }}>No</th>
+                    <th style={{ ...thS, width: 150 }}>판넬</th>
+                    <th style={{ ...thS, minWidth: 480 }} title={hintText}>
+                      공정 게이지
+                      <span style={{ marginLeft: 8, fontWeight: 400, fontSize: 10.5, color: "#4E6B82" }}>
+                        칸 클릭 = 거기까지 완료 · 다시 클릭 = 되돌리기 · 우클릭 = 지연/문제
+                      </span>
+                    </th>
+                    <th style={{ ...thS, width: 52, textAlign: "right" }}>진행률</th>
+                    <th style={{ ...thS, width: 70 }}>현재상태</th>
+                    <th style={{ ...thS, width: 58 }}>REV</th>
+                    <th style={{ ...thS, width: 70 }}>담당자</th>
+                    <th style={{ ...thS, width: 58 }}>확인</th>
+                    <th style={{ ...thS, minWidth: 120 }}>메모</th>
+                    <th style={{ ...thS, width: 28 }}></th>
                   </tr>
                 </thead>
                 <tbody>
@@ -5212,69 +5297,62 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
                     const sel = selected.includes(p.id);
                     return (
                       <tr key={p.id} style={{ background: sel ? "rgba(59,130,246,0.10)" : undefined }}>
-                        <td style={{ textAlign: "center", padding: "3px 4px" }}>
+                        <td style={{ ...tdS, textAlign: "center" }}>
                           <input type="checkbox" checked={sel} onChange={() => setSelected((prev) => (prev.includes(p.id) ? prev.filter((x) => x !== p.id) : [...prev, p.id]))} />
                         </td>
-                        <td style={{ textAlign: "center", color: "#5E86A3", fontFamily: "IBM Plex Mono", fontSize: 11, padding: "3px 2px" }}>{idx + 1}</td>
-                        <td style={{ padding: "3px 6px" }}>
-                          <PanelTextInput value={p.name} onCommit={(v) => { if (v) setField(p, "name", v); }} style={{ width: 150, fontWeight: 700, color: "#38BDF8" }} />
+                        <td style={{ ...tdS, textAlign: "center", color: "#5E86A3", fontFamily: "IBM Plex Mono", fontSize: 11 }}>{idx + 1}</td>
+                        <td style={tdS}>
+                          <PanelTextInput value={p.name} onCommit={(v) => { if (v) setField(p, "name", v); }} style={{ width: 142, fontWeight: 700, color: "#38BDF8" }} />
                         </td>
-                        {PANEL_STAGES.map((g) => {
-                          const v = st[g.k] || "미착수";
-                          const c = stateColorOf(v);
-                          return (
-                            <td key={g.k} style={{ padding: "3px 2px", textAlign: "center" }}>
-                              <select
-                                value={v}
-                                onChange={(e) => setStage(p, g.k, e.target.value)}
-                                title={`${g.label}: ${v}`}
-                                style={{
-                                  width: 62, height: 26, padding: "0 2px", borderRadius: 6, cursor: "pointer", fontSize: 11, fontWeight: 700,
-                                  textAlign: "center", textAlignLast: "center", appearance: "none", WebkitAppearance: "none", MozAppearance: "none",
-                                  color: c, background: v === "미착수" ? "#0B1C2C" : `${c}22`,
-                                  border: `1px solid ${v === "미착수" ? "#1F3B54" : `${c}77`}`, outline: "none",
-                                }}
-                              >
-                                {stageOptionsOf(g.k).map((o) => <option key={o} value={o}>{o}</option>)}
-                              </select>
-                            </td>
-                          );
-                        })}
-                        <td style={{ padding: "3px 6px" }}>
-                          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                            <div style={{ flex: 1, minWidth: 50, height: 8, borderRadius: 4, background: "#12293D", overflow: "hidden" }}>
-                              <div style={{ width: `${pct}%`, height: "100%", background: pct >= 100 ? "#35D08C" : "#3B82F6", transition: "width .2s ease" }} />
-                            </div>
-                            <b style={{ width: 38, textAlign: "right", fontFamily: "IBM Plex Mono", fontSize: 12, color: pct >= 100 ? "#35D08C" : "#E7EEF5" }}>{pct}%</b>
+                        <td style={tdS}>
+                          <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
+                            {PANEL_STAGES.map((g, gi) => {
+                              const v = st[g.k] || "미착수";
+                              const text = g.k === "ship" && v === "출고완료" ? "출고완료" : g.label;
+                              return (
+                                <button
+                                  key={g.k}
+                                  type="button"
+                                  onClick={() => onGaugeClick(p, gi)}
+                                  onContextMenu={(e) => openPicker(e, p, g.k)}
+                                  title={`${g.label}: ${v}\n클릭 = 여기까지 완료 / 다시 클릭 = 되돌리기 / 우클릭 = 상태 선택`}
+                                  style={{ ...gaugeSegStyle(v), marginRight: gi === 3 ? 6 : 0 }}
+                                >
+                                  {text}
+                                </button>
+                              );
+                            })}
                             <button
                               type="button"
-                              onClick={() => advance(p)}
-                              disabled={st.ship === "출고완료"}
-                              title="다음 공정 완료 처리 (순서대로 한 단계씩)"
-                              style={{ width: 22, height: 22, borderRadius: 6, border: "1px solid #35D08C77", background: "#35D08C1a", color: "#35D08C", cursor: "pointer", fontSize: 12, padding: 0, opacity: st.ship === "출고완료" ? 0.35 : 1 }}
-                            >✓</button>
+                              onClick={(e) => openPicker(e, p, null)}
+                              title="모든 공정 상태 선택 (지연 · 문제 표시, 전체 완료/초기화)"
+                              style={{ width: 24, height: 24, marginLeft: 4, borderRadius: 6, border: "1px solid #274460", background: "#0B1C2C", color: "#9FB4C7", cursor: "pointer", fontSize: 13, lineHeight: 1, padding: 0, flexShrink: 0 }}
+                            >⋯</button>
                           </div>
                         </td>
-                        <td style={{ padding: "3px 6px" }}>
-                          <span style={{ fontSize: 11, fontWeight: 700, padding: "2px 8px", borderRadius: 999, color: sc, background: `${sc}1f`, whiteSpace: "nowrap" }}>{state}</span>
+                        <td style={{ ...tdS, textAlign: "right" }}>
+                          <b style={{ fontFamily: "IBM Plex Mono", fontSize: 13, color: pct >= 100 ? "#35D08C" : "#E7EEF5" }}>{pct}%</b>
                         </td>
-                        <td style={{ padding: "3px 4px" }}><PanelTextInput value={p.rev} onCommit={(v) => setField(p, "rev", v)} placeholder="X-1" style={{ width: 54 }} /></td>
-                        <td style={{ padding: "3px 4px" }}><PanelTextInput value={p.owner} onCommit={(v) => setField(p, "owner", v)} style={{ width: 66 }} /></td>
-                        <td style={{ padding: "3px 4px" }}><PanelTextInput value={p.check} onCommit={(v) => setField(p, "check", v)} placeholder="선급" style={{ width: 54 }} /></td>
-                        <td style={{ padding: "3px 4px" }}><PanelTextInput value={p.memo} onCommit={(v) => setField(p, "memo", v)} style={{ width: "100%", minWidth: 120 }} /></td>
-                        <td style={{ padding: "3px 4px", textAlign: "center" }}>
+                        <td style={tdS}>
+                          <span style={{ fontSize: 11, fontWeight: 700, padding: "1px 8px", borderRadius: 999, color: sc, background: `${sc}1f`, whiteSpace: "nowrap" }}>{state}</span>
+                        </td>
+                        <td style={tdS}><PanelTextInput value={p.rev} onCommit={(v) => setField(p, "rev", v)} placeholder="X-1" style={{ width: 52 }} /></td>
+                        <td style={tdS}><PanelTextInput value={p.owner} onCommit={(v) => setField(p, "owner", v)} style={{ width: 64 }} /></td>
+                        <td style={tdS}><PanelTextInput value={p.check} onCommit={(v) => setField(p, "check", v)} placeholder="선급" style={{ width: 52 }} /></td>
+                        <td style={tdS}><PanelTextInput value={p.memo} onCommit={(v) => setField(p, "memo", v)} style={{ width: "100%", minWidth: 110 }} /></td>
+                        <td style={{ ...tdS, textAlign: "center" }}>
                           <button
                             type="button"
                             onClick={() => { if (window.confirm(`[${p.name}] 판넬을 삭제할까요?`)) { onDelete([p]); setSelected((prev) => prev.filter((x) => x !== p.id)); } }}
                             title="삭제"
                             style={{ background: "none", border: "none", color: "#EF5350", cursor: "pointer", padding: 3, display: "flex" }}
-                          ><Trash2 size={14} /></button>
+                          ><Trash2 size={13} /></button>
                         </td>
                       </tr>
                     );
                   })}
                   {visible.length === 0 && (
-                    <tr><td colSpan={17} style={{ textAlign: "center", padding: 24, color: "#5E86A3" }}>조건에 해당하는 판넬이 없습니다.</td></tr>
+                    <tr><td colSpan={11} style={{ textAlign: "center", padding: 20, color: "#5E86A3" }}>조건에 해당하는 판넬이 없습니다.</td></tr>
                   )}
                 </tbody>
               </table>
@@ -5282,9 +5360,67 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
           </div>
         )}
 
-        <div style={{ marginTop: 8, fontSize: 11, color: "#5E86A3", flexShrink: 0 }}>
-          단계 칸을 누르면 상태 목록이 열립니다 · ✓ 버튼은 아직 안 끝난 첫 공정을 완료로 바꿉니다 · 입력은 바로 저장되고 모든 기기에 공유됩니다
-        </div>
+        {/* 상태 선택 팝업 (우클릭 또는 ⋯) */}
+        {picker && pickerPanel && (
+          <>
+            <div
+              onMouseDown={() => setPicker(null)}
+              onContextMenu={(e) => { e.preventDefault(); setPicker(null); }}
+              style={{ position: "fixed", inset: 0, zIndex: 2400 }}
+            />
+            <div
+              style={{
+                position: "fixed", zIndex: 2500, width: 330,
+                left: Math.max(8, Math.min(picker.x, window.innerWidth - 340)),
+                top: Math.max(8, Math.min(picker.y, window.innerHeight - (picker.stageKey ? 140 : 360))),
+                maxHeight: "80vh", overflowY: "auto",
+                background: "#0F2233", border: "1px solid #38BDF888", borderRadius: 10, padding: 10,
+                boxShadow: "0 14px 36px rgba(0,0,0,0.55)", fontFamily: "Pretendard, 'Noto Sans KR', 'Malgun Gothic', sans-serif",
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 4 }}>
+                <b style={{ fontSize: 12.5, color: "#7DD3FC" }}>{pickerPanel.name}</b>
+                <button type="button" onClick={() => setPicker(null)} style={{ background: "none", border: "none", color: "#7F97AC", cursor: "pointer", padding: 2, display: "flex" }}>
+                  <X size={15} />
+                </button>
+              </div>
+              {PANEL_STAGES.filter((g) => !picker.stageKey || g.k === picker.stageKey).map((g) => {
+                const cur = (pickerPanel.st || {})[g.k] || "미착수";
+                return (
+                  <div key={g.k} style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 6 }}>
+                    <span style={{ width: 54, flexShrink: 0, fontSize: 11, color: "#9FB4C7" }}>{g.label}</span>
+                    <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+                      {stageOptionsOf(g.k).map((o) => {
+                        const c = stateColorOf(o);
+                        const on = cur === o;
+                        return (
+                          <button
+                            key={o}
+                            type="button"
+                            onClick={() => {
+                              setStage(pickerPanel, g.k, o);
+                              if (picker.stageKey) setPicker(null);
+                            }}
+                            style={{
+                              padding: "2px 8px", height: 24, borderRadius: 6, fontSize: 11, fontWeight: 700, cursor: "pointer",
+                              color: on ? "#07151F" : c, background: on ? c : "#0B1C2C", border: `1px solid ${on ? c : `${c}66`}`,
+                            }}
+                          >{o}</button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+              {!picker.stageKey && (
+                <div style={{ display: "flex", gap: 6, marginTop: 10, paddingTop: 8, borderTop: "1px solid #1F3B54" }}>
+                  <Btn variant="subtle" onClick={() => { setAllStages(pickerPanel, "완료"); setPicker(null); }} style={{ ...btnSm, flex: 1 }}>전체 완료</Btn>
+                  <Btn variant="subtle" onClick={() => { setAllStages(pickerPanel, "미착수"); setPicker(null); }} style={{ ...btnSm, flex: 1 }}>전체 초기화</Btn>
+                </div>
+              )}
+            </div>
+          </>
+        )}
       </div>
     </div>
   );
@@ -7096,7 +7232,7 @@ const filteredTotalText = useMemo(() => {
                         return (
                           <tr key={r.id}>
                             <td colSpan={9} style={{ padding: 0, background: "#0B1C2C", borderTop: "none" }}>
-                              <div className="blind-open" style={{ padding: "10px 12px 14px", borderLeft: "3px solid #38BDF8", borderBottom: "1px solid #1F3B54" }}>
+                              <div className="blind-open" style={{ padding: "6px 10px 8px", borderLeft: "3px solid #38BDF8", borderBottom: "1px solid #1F3B54" }}>
                                 <ProgressPanelsModal
                                   inline
                                   row={open}

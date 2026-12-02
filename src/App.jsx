@@ -4874,6 +4874,69 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
   const [picker, setPicker] = useState(null); // { panelId, stageKey(null=전체), x, y }
   const pickerRef = useRef(null);
   pickerRef.current = picker;
+
+  /* ---- 창 크기 조절 / 이동 / 최대화 ---- */
+  const WIN_KEY = "panel:progPanelWinSize";
+  const clampN = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+  const [win, setWin] = useState(() => {
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem(WIN_KEY) || "null"); } catch {}
+    const w = clampN(Number(saved && saved.w) || Math.min(1260, Math.round(vw * 0.98)), Math.min(560, vw - 16), vw - 16);
+    const h = clampN(Number(saved && saved.h) || Math.round(vh * 0.9), Math.min(340, vh - 16), vh - 16);
+    return { w, h, x: Math.round((vw - w) / 2), y: Math.round((vh - h) / 2) };
+  });
+  const winRef = useRef(win);
+  winRef.current = win;
+  const preMaxRef = useRef(null);
+
+  const startWin = (e, mode) => {
+    if (e.button !== undefined && e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const sx = e.clientX;
+    const sy = e.clientY;
+    const start = { ...winRef.current };
+    preMaxRef.current = null;
+    const move = (ev) => {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const dx = ev.clientX - sx;
+      const dy = ev.clientY - sy;
+      if (mode === "move") {
+        setWin({ ...start, x: clampN(start.x + dx, 80 - start.w, vw - 80), y: clampN(start.y + dy, 0, vh - 40) });
+        return;
+      }
+      const minW = Math.min(560, vw - 16);
+      const minH = Math.min(340, vh - 16);
+      let w = start.w;
+      let h = start.h;
+      if (mode.includes("r")) w = clampN(start.w + dx, minW, Math.max(minW, vw - start.x - 4));
+      if (mode.includes("b")) h = clampN(start.h + dy, minH, Math.max(minH, vh - start.y - 4));
+      setWin({ ...start, w, h });
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      document.body.style.userSelect = "";
+      if (mode !== "move") {
+        const cur = winRef.current;
+        try { localStorage.setItem(WIN_KEY, JSON.stringify({ w: cur.w, h: cur.h })); } catch {}
+      }
+    };
+    document.body.style.userSelect = "none";
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+  };
+
+  const toggleMax = () => {
+    if (preMaxRef.current) { setWin(preMaxRef.current); preMaxRef.current = null; return; }
+    preMaxRef.current = { ...winRef.current };
+    setWin({ x: 8, y: 8, w: window.innerWidth - 16, h: window.innerHeight - 16 });
+  };
   const fileRef = useRef(null);
 
   useEffect(() => {
@@ -5136,17 +5199,29 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
     <div
       className="app-modal-overlay"
       onMouseDown={(e) => { if (!inline && e.target === e.currentTarget) onClose(); }}
-      style={inline ? undefined : { position: "fixed", inset: 0, background: "rgba(6,14,22,0.82)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 320, padding: 12 }}
+      style={inline ? undefined : { position: "fixed", inset: 0, background: "rgba(6,14,22,0.82)", zIndex: 320 }}
     >
       <div style={inline
         ? { width: "100%", display: "flex", flexDirection: "column", background: "transparent", padding: 0 }
-        : { width: "min(1260px, 98vw)", maxHeight: "94vh", display: "flex", flexDirection: "column", background: "#0F2233", border: "1px solid #38BDF866", borderRadius: 14, padding: 18 }}>
+        : { position: "absolute", left: win.x, top: win.y, width: win.w, height: win.h, boxSizing: "border-box", overflow: "hidden", display: "flex", flexDirection: "column", background: "#0F2233", border: "1px solid #38BDF866", borderRadius: 14, padding: 18, boxShadow: "0 20px 50px rgba(0,0,0,0.55)" }}>
 
         {!inline && (
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 10, flexShrink: 0 }}>
-            <div style={{ fontSize: 16, fontWeight: 800, color: "#7DD3FC" }}>
+            <div
+              onPointerDown={(e) => startWin(e, "move")}
+              onDoubleClick={toggleMax}
+              title="끌어서 이동 · 더블클릭: 최대화"
+              style={{ fontSize: 16, fontWeight: 800, color: "#7DD3FC", flex: 1, cursor: "move", userSelect: "none", touchAction: "none" }}
+            >
               🧩 판넬별 공정 · {row.ship || "-"}{row.project ? ` / ${row.project}` : ""}
               <span style={{ marginLeft: 10, fontSize: 11, fontWeight: 500, color: "#7F97AC" }}>{row.vendor || ""}{row.due ? ` · 납기 ${row.due}` : ""}</span>
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={toggleMax}
+                title="최대화 / 원래 크기"
+                style={{ marginLeft: 10, padding: "1px 9px", height: 22, borderRadius: 6, border: "1px solid #315775", background: "#122B40", color: "#8FCBE8", fontSize: 11, cursor: "pointer", verticalAlign: "middle" }}
+              >⛶ 최대화</button>
             </div>
             <button type="button" onClick={onClose} aria-label="닫기"
               style={{ background: "none", border: "none", color: "#7F97AC", cursor: "pointer", padding: 4, display: "flex" }}>
@@ -5358,6 +5433,21 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
               </table>
             </div>
           </div>
+        )}
+
+       {!inline && (
+          <>
+            <div onPointerDown={(e) => startWin(e, "r")} style={{ position: "absolute", top: 44, right: 0, bottom: 20, width: 8, cursor: "ew-resize", touchAction: "none", zIndex: 5 }} />
+            <div onPointerDown={(e) => startWin(e, "b")} style={{ position: "absolute", left: 0, right: 20, bottom: 0, height: 8, cursor: "ns-resize", touchAction: "none", zIndex: 5 }} />
+            <div
+              onPointerDown={(e) => startWin(e, "rb")}
+              title="끌어서 크기 조절"
+              style={{
+                position: "absolute", right: 0, bottom: 0, width: 22, height: 22, cursor: "nwse-resize", touchAction: "none", zIndex: 6,
+                display: "flex", alignItems: "flex-end", justifyContent: "flex-end", padding: 3, color: "#5E86A3", fontSize: 12, lineHeight: 1, userSelect: "none",
+              }}
+            >◢</div>
+          </>
         )}
 
         {/* 상태 선택 팝업 (우클릭 또는 ⋯) */}
@@ -7225,7 +7315,7 @@ const filteredTotalText = useMemo(() => {
                     </tr>
                   </thead>
                   <tbody>
-                    {progList.flatMap((row0) => (panelModalId === row0.id ? [row0, { __blind: true, id: `blind-${row0.id}`, rowId: row0.id }] : [row0])).map((r) => {
+                    {progList.map((r) => {
                       if (r.__blind) {
                         const open = progRows.find((x) => x.id === r.rowId);
                         if (!open) return null;
@@ -7258,7 +7348,7 @@ const filteredTotalText = useMemo(() => {
                       return (
                         <tr
                           key={r.id}
-                          onClick={r.hasPanels ? () => setPanelModalId((cur) => (cur === r.id ? null : r.id)) : undefined}
+                          onClick={r.hasPanels ? () => setPanelModalId(r.id) : undefined}
                           title={r.hasPanels ? "눌러서 판넬별 세부 공정 보기" : undefined}
                           style={{
                             cursor: r.hasPanels ? "pointer" : "default",
@@ -7276,7 +7366,7 @@ const filteredTotalText = useMemo(() => {
                                   display: "inline-flex", alignItems: "center", gap: 5, fontWeight: 700, fontSize: 12,
                                   color: "#7DD3FC", background: "#38BDF81f", border: "1px solid #38BDF855", borderRadius: 7, padding: "2px 9px",
                                 }}>
-                                  🧩 판넬 {r.panelCount}개 {panelModalId === r.id ? "▲" : "▼"}
+                                  🧩 판넬 {r.panelCount}개 ›
                                 </span>
                                 <div style={{ fontSize: 10.5, color: "#7F97AC", marginTop: 3, fontFamily: "IBM Plex Mono" }}>
                                   출고 {c.shipped} · 완료 {c.done} · 진행 {c.prog}
@@ -7471,7 +7561,7 @@ const filteredTotalText = useMemo(() => {
           )}
         </Card>
       </div>
-      {false && panelModalRow && (
+      {panelModalRow && (
         <ProgressPanelsModal
           row={panelModalRow}
           panels={panelsByRow[panelModalRow.id] || []}

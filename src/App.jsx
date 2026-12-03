@@ -599,8 +599,13 @@ function useOutLocalHistory() {
   const filteredHistory = useMemo(() => {
     let registered = [];
     try { registered = JSON.parse(cachedSettingsRaw || "null")?.workers || []; } catch {}
-    if (!Array.isArray(registered) || registered.length === 0) return history;
-    return { ...history, worker: (history.worker || []).filter((w) => registered.includes(w)) };
+    if (!Array.isArray(registered) || registered.length === 0) return { ...history, workerAll: history.worker || [] };
+    const recentWorkers = (history.worker || []).filter((w) => registered.includes(w));
+    return {
+      ...history,
+      worker: recentWorkers, // 자동 채움용: 최근에 쓴 등록된 이름만
+      workerAll: [...recentWorkers, ...registered.filter((w) => !recentWorkers.includes(w))], // 선택 목록용: 최근 사용자 먼저 + 나머지 등록 이름
+    };
   }, [history, cachedSettingsRaw]);
 
   return { history: filteredHistory, addToHistory };
@@ -2000,10 +2005,7 @@ function AppInner() {
   const [txs, saveTxs, txsLoaded, reloadTxs] = useStorage("panel:transactions", []);
   const { updateAvailable, dismissUpdate, applyUpdate } = useAppUpdateCheck();
 
-  // 불출 입력 방식을 항상 '저장목록 선택'으로 고정 (직접 입력으로 삭제된 이름이 쓰이는 것 방지)
-  useEffect(() => {
-    try { localStorage.setItem(OUT_INPUT_MODE_KEY, "shared"); } catch {}
-  }, []);
+
 
   // 한글이 선명한 Pretendard 폰트 불러오기
   useEffect(() => {
@@ -4719,7 +4721,22 @@ function stageOptionsOf(k) { return k === "ship" ? PANEL_SHIP_OPTIONS : PANEL_ST
 function stateColorOf(s) { return PANEL_STATE_COLOR[s] || "#5E86A3"; }
 
 function makePanel(rowId, name, order) {
-  return { id: uid("PNL"), rowId, name, st: {}, rev: "", owner: "", memo: "", check: "", order };
+  return { id: uid("PNL"), rowId, name, st: {}, rev: "", owner: "", memo: "", check: "", cls: false, ride: false, order };
+}
+
+// 선급 / 선탑 표시
+const FLAG_COLOR = { cls: "#F5C542", ride: "#C084FC" };
+
+// 엑셀 '확인' 칸 글자에서 선급/선탑 읽기
+function flagsFromCheck(text) {
+  const t = String(text || "");
+  return { cls: t.includes("선급"), ride: t.includes("선탑") };
+}
+
+// 엑셀 '확인' 칸에 적을 글자 (켜진 선급/선탑 + 기존 글자)
+function checkTextForExport(p) {
+  const rest = String(p.check || "").replace(/선급|선탑/g, "").replace(/[\s,/·]+/g, " ").trim();
+  return [p.cls ? "선급" : "", p.ride ? "선탑" : "", rest].filter(Boolean).join(" ");
 }
 
 function comparePanels(a, b) {
@@ -4961,6 +4978,8 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
       if (filter === "all") return true;
       const s = panelState(p);
       if (filter === "issue") return s === "지연" || s === "문제";
+      if (filter === "cls") return !!p.cls;
+      if (filter === "ride") return !!p.ride;
       return s === filter;
     });
   }, [panels, search, filter]);
@@ -4971,6 +4990,11 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
 
   const setField = (p, key, v) => onSave([{ ...p, [key]: v }]);
   const setStage = (p, k, v) => onSave([{ ...p, st: { ...(p.st || {}), [k]: v } }]);
+  const toggleFlag = (p, key) => onSave([{ ...p, [key]: !p[key] }]);
+  const setFlagBulk = (key, val) => {
+    if (!selectedPanels.length) return;
+    onSave(selectedPanels.map((p) => ({ ...p, [key]: val })));
+  };
 
   // 게이지 칸 클릭
   const onGaugeClick = (p, idx) => {
@@ -5111,6 +5135,7 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
               ship: stat(cell(r, col.shipPrep), true),
             },
             rev: cell(r, col.rev), owner: cell(r, col.owner), memo: cell(r, col.memo), check: cell(r, col.check),
+            ...flagsFromCheck(cell(r, col.check)),
           });
         });
         if (!parsed.size) { alert("가져올 판넬 행이 없습니다."); return; }
@@ -5128,7 +5153,7 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
             if (col.owner >= 0) extra.owner = v.owner;
             if (col.memo >= 0) extra.memo = v.memo;
             if (col.check >= 0) extra.check = v.check;
-            list.push({ ...old, st: v.st, ...extra });
+            list.push({ ...old, st: v.st, ...extra, cls: !!(old.cls || v.cls), ride: !!(old.ride || v.ride) });
           } else {
             order += 1;
             list.push({ ...makePanel(row.id, v.name, order), ...v });
@@ -5169,7 +5194,7 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
         "최종 REV": p.rev || "",
         "담당자": p.owner || "",
         "메모": p.memo || "",
-        "확인": p.check || "",
+        "확인": checkTextForExport(p),
       };
     });
     const ws = window.XLSX.utils.json_to_sheet(data);
@@ -5188,10 +5213,16 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
     { id: "완료", l: `완료 ${cnt.done}` },
     { id: "출고완료", l: `출고완료 ${cnt.shipped}` },
     { id: "issue", l: `지연·문제 ${issueCount}` },
+    { id: "cls", l: `선급 ${panels.filter((p) => p.cls).length}` },
+    { id: "ride", l: `선탑 ${panels.filter((p) => p.ride).length}` },
   ];
   const btnSm = { padding: "3px 10px", fontSize: 11.5, height: 28 };
   const selStyle = { height: 26, background: "#0B1C2C", border: "1px solid #274460", color: "#C9DAE8", borderRadius: 7, padding: "0 6px", fontSize: 12, outline: "none" };
   const thS = { padding: "4px 6px", fontSize: 11, fontWeight: 600 };
+  const flagBtn = (on, color) => ({
+    width: 38, height: 24, borderRadius: 6, fontSize: 11, fontWeight: 800, cursor: "pointer", padding: 0,
+    color: on ? "#07151F" : "#4E6B82", background: on ? color : "#0B1C2C", border: `1px solid ${on ? color : "#1F3B54"}`,
+  });
   const tdS = { padding: "2px 4px" };
   const hintText = "공정률 = (자재·어렌지·결선·파워TB 완료 수 ÷ 4), 출고완료면 100%\n칸 클릭 = 거기까지 완료 · 마지막 완료 칸 다시 클릭 = 한 칸 되돌리기 · 우클릭 또는 ⋯ = 지연/문제 등 선택";
 
@@ -5234,7 +5265,7 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
         <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", marginBottom: 6, flexShrink: 0 }}>
           {filters.map((f) => {
             const on = filter === f.id;
-            const c = f.id === "all" ? "#9FB4C7" : f.id === "issue" ? "#EF5350" : stateColorOf(f.id);
+            const c = f.id === "all" ? "#9FB4C7" : f.id === "issue" ? "#EF5350" : f.id === "cls" ? FLAG_COLOR.cls : f.id === "ride" ? FLAG_COLOR.ride : stateColorOf(f.id);
             return (
               <button
                 key={f.id}
@@ -5323,6 +5354,11 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
               {PANEL_SHIP_OPTIONS.map((o) => <option key={o} value={o}>{o}</option>)}
             </select>
             <Btn onClick={applyBulk} style={btnSm}>적용</Btn>
+            <span style={{ width: 1, height: 18, background: "#3B82F666" }} />
+            <Btn variant="subtle" onClick={() => setFlagBulk("cls", true)} style={btnSm}>선급 지정</Btn>
+            <Btn variant="subtle" onClick={() => setFlagBulk("cls", false)} style={btnSm}>선급 해제</Btn>
+            <Btn variant="subtle" onClick={() => setFlagBulk("ride", true)} style={btnSm}>선탑 지정</Btn>
+            <Btn variant="subtle" onClick={() => setFlagBulk("ride", false)} style={btnSm}>선탑 해제</Btn>
             <Btn variant="danger" onClick={deleteSelected} style={{ ...btnSm, marginLeft: "auto" }}><Trash2 size={12} />선택 삭제</Btn>
             <Btn variant="ghost" onClick={() => setSelected([])} style={btnSm}>선택 해제</Btn>
           </div>
@@ -5336,7 +5372,7 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
         ) : (
           <div className="prog-panel-wrap" style={{ position: "relative", flex: 1, minHeight: 260, border: "1px solid #1F3B54", borderRadius: 9, background: "#091827" }}>
             <div style={{ position: "absolute", inset: 0, overflow: "auto" }}>
-              <table style={{ width: "100%", minWidth: 1010 }}>
+              <table style={{ width: "100%", minWidth: 1100 }}>
                 <thead style={{ position: "sticky", top: 0, zIndex: 2, background: "#0B1C2C" }}>
                   <tr style={{ color: "#5E86A3" }}>
                     <th style={{ ...thS, width: 28, textAlign: "center" }}>
@@ -5347,6 +5383,8 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
                       />
                     </th>
                     <th style={{ ...thS, width: 30, textAlign: "center" }}>No</th>
+                    <th style={{ ...thS, width: 46, textAlign: "center" }}>선급</th>
+                    <th style={{ ...thS, width: 46, textAlign: "center" }}>선탑</th>
                     <th style={{ ...thS, width: 150 }}>판넬</th>
                     <th style={{ ...thS, minWidth: 480 }} title={hintText}>
                       공정 게이지
@@ -5376,6 +5414,12 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
                           <input type="checkbox" checked={sel} onChange={() => setSelected((prev) => (prev.includes(p.id) ? prev.filter((x) => x !== p.id) : [...prev, p.id]))} />
                         </td>
                         <td style={{ ...tdS, textAlign: "center", color: "#5E86A3", fontFamily: "IBM Plex Mono", fontSize: 11 }}>{idx + 1}</td>
+                        <td style={{ ...tdS, textAlign: "center" }}>
+                          <button type="button" onClick={() => toggleFlag(p, "cls")} title="선급 (누르면 켜짐/꺼짐)" style={flagBtn(!!p.cls, FLAG_COLOR.cls)}>선급</button>
+                        </td>
+                        <td style={{ ...tdS, textAlign: "center" }}>
+                          <button type="button" onClick={() => toggleFlag(p, "ride")} title="선탑 (누르면 켜짐/꺼짐)" style={flagBtn(!!p.ride, FLAG_COLOR.ride)}>선탑</button>
+                        </td>
                         <td style={tdS}>
                           <PanelTextInput value={p.name} onCommit={(v) => { if (v) setField(p, "name", v); }} style={{ width: 142, fontWeight: 700, color: "#38BDF8" }} />
                         </td>
@@ -5427,7 +5471,7 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
                     );
                   })}
                   {visible.length === 0 && (
-                    <tr><td colSpan={11} style={{ textAlign: "center", padding: 20, color: "#5E86A3" }}>조건에 해당하는 판넬이 없습니다.</td></tr>
+                    <tr><td colSpan={13} style={{ textAlign: "center", padding: 20, color: "#5E86A3" }}>조건에 해당하는 판넬이 없습니다.</td></tr>
                   )}
                 </tbody>
               </table>
@@ -7357,40 +7401,41 @@ const filteredTotalText = useMemo(() => {
                           }}
                         >
                           <td style={{ textAlign: "center", color: "#5E86A3", fontFamily: "IBM Plex Mono", fontSize: 11 }}>{idx + 1}</td>
-                          <td style={{ fontWeight: 700, color: "#38BDF8" }}>{r.ship || "-"}</td>
-                          <td style={{ color: "#C9DAE8" }}>{r.project || "-"}</td>
-                          <td>
-                            {r.hasPanels ? (
-                              <div>
+                          <td style={{ color: "#38BDF8" }}>
+                            <div style={{ fontWeight: 700 }}>{r.ship || "-"}</div>
+                            {r.hasPanels && (
+                              <div style={{ marginTop: 4 }}>
                                 <span style={{
-                                  display: "inline-flex", alignItems: "center", gap: 5, fontWeight: 700, fontSize: 12,
-                                  color: "#7DD3FC", background: "#38BDF81f", border: "1px solid #38BDF855", borderRadius: 7, padding: "2px 9px",
+                                  display: "inline-flex", alignItems: "center", gap: 5, fontWeight: 700, fontSize: 11.5, whiteSpace: "nowrap",
+                                  color: "#7DD3FC", background: "#38BDF81f", border: "1px solid #38BDF855", borderRadius: 7, padding: "1px 8px",
                                 }}>
                                   🧩 판넬 {r.panelCount}개 ›
                                 </span>
-                                <div style={{ fontSize: 10.5, color: "#7F97AC", marginTop: 3, fontFamily: "IBM Plex Mono" }}>
+                                <div style={{ fontSize: 10.5, color: "#7F97AC", marginTop: 3, fontFamily: "IBM Plex Mono", whiteSpace: "nowrap" }}>
                                   출고 {c.shipped} · 완료 {c.done} · 진행 {c.prog}
                                   {c.delay + c.problem > 0 && <span style={{ color: "#EF5350" }}> · 지연/문제 {c.delay + c.problem}</span>}
                                 </div>
                               </div>
-                            ) : (
-                              <div>
-                                {r.panel && <div style={{ color: "#E7EEF5", fontWeight: 600 }}>{r.panel}</div>}
-                                {r.memo && (
-                                  <div title={r.memo} style={{ fontSize: 10.5, color: "#7F97AC", maxWidth: 220, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.memo}</div>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => setPanelModalId(r.id)}
-                                  title="이 공정에 판넬을 등록하고 판넬별로 진행률을 입력"
-                                  style={{
-                                    marginTop: r.panel || r.memo ? 3 : 0, padding: "2px 9px", borderRadius: 7, fontSize: 11, fontWeight: 700,
-                                    cursor: "pointer", background: "transparent", color: "#7DD3FC", border: "1px dashed #38BDF888",
-                                  }}
-                                >
-                                  + 판넬 등록
-                                </button>
-                              </div>
+                            )}
+                          </td>
+                          <td style={{ color: "#C9DAE8" }}>{r.project || "-"}</td>
+                          <td>
+                            {r.panel && <div style={{ color: "#E7EEF5", fontWeight: 600 }}>{r.panel}</div>}
+                            {r.memo && (
+                              <div title={r.memo} style={{ fontSize: 10.5, color: "#7F97AC", maxWidth: 220, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.memo}</div>
+                            )}
+                            {!r.hasPanels && (
+                              <button
+                                type="button"
+                                onClick={() => setPanelModalId(r.id)}
+                                title="이 공정에 판넬을 등록하고 판넬별로 진행률을 입력"
+                                style={{
+                                  marginTop: r.panel || r.memo ? 3 : 0, padding: "2px 9px", borderRadius: 7, fontSize: 11, fontWeight: 700,
+                                  cursor: "pointer", background: "transparent", color: "#7DD3FC", border: "1px dashed #38BDF888",
+                                }}
+                              >
+                                + 판넬 등록
+                              </button>
                             )}
                           </td>
                           <td style={{ color: "#9FB4C7" }}>{r.vendor || "-"}</td>
@@ -7915,7 +7960,7 @@ function OutForm({
   useEffect(() => { setConsQty(""); }, [found]);
 
     const [outInputMode, setOutInputModeState] = useState(() => {
-    return "shared";
+    try { return localStorage.getItem(OUT_INPUT_MODE_KEY) || "shared"; } catch { return "shared"; }
   });
   const setOutInputMode = (mode) => {
     setOutInputModeState(mode);
@@ -8851,7 +8896,7 @@ const canSubmitOut = !outSubmitting && isOutFormComplete;
                   </button>
                 </div>
 
-                {false && (
+                {(txMode === "return" || !isConsumableFound) && (
                   <div className="out-info-divider out-mode-toggle-row">
                     <div>
                       <div className="out-mode-toggle-title" style={{ color: outInputMode === "local" ? "#38BDF8" : "#F5A623" }}>
@@ -10610,7 +10655,7 @@ function StockIssueModal({ item: itemProp, outFormSettings, notify, reloadItems,
                 </Field>
                 <Field label="4. 불출자">
                   {isLocalMode ? (
-                    <AutocompleteInput value={worker} onChange={setWorker} options={history.worker} placeholder="불출자 입력" />
+                    <AutocompleteInput value={worker} onChange={setWorker} options={history.workerAll || history.worker} placeholder="불출자 입력" />
                   ) : (
                     <StrictAutocompleteInput value={worker} onChange={setWorker} options={workerOptions} placeholder="불출자 선택" />
                   )}

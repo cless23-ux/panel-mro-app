@@ -6,7 +6,7 @@ import {
 import {
   Package, ArrowDownToLine, ArrowUpFromLine, LayoutGrid, Boxes, ScanLine,
   AlertTriangle, CheckCircle2, Search, Plus, X, Zap, Trash2, Download, Upload, QrCode, Camera, Settings as SettingsIcon, Image as ImageIcon, Star, Copy, ShoppingCart, Check, RotateCcw, MessageCircle, Save, Lock, Anchor,
-  Ship, Clock, Repeat
+  Ship, Clock, Repeat, ClipboardList
 } from "lucide-react";
 import { flushSync } from "react-dom";
 import { supabase } from './supabaseClient';
@@ -1945,6 +1945,7 @@ const NAV = [
   { id: "trash", label: "휴지통", icon: Trash2, pcOnly: true },
   { id: "stale", label: "장기미사용자재", icon: Clock, pcOnly: true },
   { id: "shipIssue", label: "호선 불출관리", icon: Anchor, pcOnly: true },
+  { id: "progress", label: "공정률 관리", icon: ClipboardList, pcOnly: true },
   { id: "chat", label: "개인 메모", icon: MessageCircle },
 ];
 
@@ -1963,6 +1964,7 @@ const TAB_NEON = {
   trash: "#EF5350",
   stale: "#A78BFA",
   shipIssue: "#60A5FA",
+  progress: "#35D08C",
   chat: "#22D3EE",
 };
 
@@ -4286,6 +4288,7 @@ function AppInner() {
               "--tab-neon-bg": `${TAB_NEON[tab] || "#274460"}0d`,
             }}
           >
+                        {tab === "progress" && <Dashboard mode="progress" items={items} txs={txs} loadCumulativeOutTxs={loadCumulativeOutTxs} onDeleteTransactions={deleteTransactionRecords} onSelectAlertItem={() => {}} outFormSettings={outFormSettings} />}
                         {tab === "dashboard" && <Dashboard items={items} txs={txs} loadCumulativeOutTxs={loadCumulativeOutTxs} onDeleteTransactions={deleteTransactionRecords} onSelectAlertItem={(item) => { setMasterSearchPreset(item.code); goToTab("master"); }} />}
             {tab === "in" && <InboundView items={items} saveItems={saveItems} txs={txs} saveTxs={saveTxs} notify={notify} supabase={typeof supabase !== 'undefined' ? supabase : null} reloadItems={reloadItems} reloadTxs={reloadTxs} materialType="sub" />}
             {tab === "rawInbound" && <RawMaterialInboundView items={items} saveItems={saveItems} txs={txs} saveTxs={saveTxs} notify={notify} supabase={typeof supabase !== 'undefined' ? supabase : null} reloadItems={reloadItems} reloadTxs={reloadTxs} initialShip={rawManagePresetShip} onOpenReturn={(payload) => { const list = Array.isArray(payload?.items) ? payload.items : []; setRawManagePresetShip(payload?.ship || list[0]?.shipNo || ""); setRawManagePresetReturnItems(list); goToTab("return"); }} />}
@@ -5560,7 +5563,8 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
   );
 }
 
-function Dashboard({ items, txs, loadCumulativeOutTxs, onDeleteTransactions, onSelectAlertItem }) {
+function Dashboard({ items, txs, loadCumulativeOutTxs, onDeleteTransactions, onSelectAlertItem, mode = "dashboard", outFormSettings }) {
+  const isProgressPage = mode === "progress"; // true = 공정률 관리 화면 / false = 대시보드(호선별 소모 그래프)
   const [historyModal, setHistoryModal] = useState(null); // null | "in" | "out"
   const [shortageModal, setShortageModal] = useState(false);
   const [cumulativeOutTxs, setCumulativeOutTxs] = useState([]);
@@ -5680,10 +5684,10 @@ function Dashboard({ items, txs, loadCumulativeOutTxs, onDeleteTransactions, onS
   // 각 창의 위치(순서)·크기·숨김 스타일
   const panelStyle = (id) => {
     const s = dashLayout.size[id];
-    const hidden = dashLayout.hidden.includes(id);
+    const hidden = id !== (mode === "progress" ? "progress" : "chart"); // 화면마다 필요한 패널 하나만 표시
     return {
-      gridColumn: `span ${s.w}`,
-      gridRow: `span ${s.h}`,
+      gridColumn: `span ${DASH_COLS}`,
+      gridRow: `span ${mode === "progress" ? 20 : 16}`,
       order: dashLayout.order.indexOf(id),
       position: "relative",
       ...(hidden ? { display: "none" } : null),
@@ -5755,6 +5759,7 @@ function Dashboard({ items, txs, loadCumulativeOutTxs, onDeleteTransactions, onS
   useEffect(() => {
     let cancelled = false;
     (async () => {
+      if (isProgressPage) return; // 공정률 화면에서는 누적 출고를 불러오지 않음
       const rows = await loadCumulativeOutTxs();
       if (!cancelled) {
         setCumulativeOutTxs(rows);
@@ -6357,6 +6362,7 @@ const filteredTotalText = useMemo(() => {
 
   const loadProgress = useCallback(async () => {
     if (!supabase) return;
+    if (!isProgressPage) return; // 대시보드 화면에서는 공정률 데이터를 불러오지 않음
     const ver = progVerRef.current;
     try {
       const [rowData, panelData] = await Promise.all([fetchProgByPrefix("prog:"), fetchProgByPrefix("pnl:")]);
@@ -6647,6 +6653,8 @@ const filteredTotalText = useMemo(() => {
 
   const progShipOptions = useMemo(
     () => Array.from(new Set([
+      ...(outFormSettings?.ships || []),
+      ...(outFormSettings?.ships || []),
       ...availableShips.filter((s) => s !== "등록된 호선 없음"),
       ...progRows.map((r) => r.ship),
     ].filter(Boolean))),
@@ -6654,6 +6662,7 @@ const filteredTotalText = useMemo(() => {
   );
   const progProjectOptions = useMemo(
     () => Array.from(new Set([
+      ...(outFormSettings?.projects || []),
       ...chartOutTxs.map((t) => String(t.project || "").trim()),
       ...progRows.map((r) => r.project),
     ].filter((p) => p && p !== "미입력"))),
@@ -6694,9 +6703,9 @@ const filteredTotalText = useMemo(() => {
       `}</style>
 
       <div style={{ display: "flex", alignItems: "baseline", gap: 12, marginBottom: 10, flexShrink: 0 }}>
-        <h1 style={{ fontFamily: "Oswald, sans-serif", fontSize: 20, fontWeight: 700, margin: 0 }}>대시보드</h1>
-        <span style={{ color: "#7F97AC", fontSize: 12, fontFamily: "IBM Plex Mono" }}>실시간 재고 · 호선별 소모 현황</span>
-        <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", justifyContent: "flex-end" }}>
+        <h1 style={{ fontFamily: "Oswald, sans-serif", fontSize: 20, fontWeight: 700, margin: 0 }}>{isProgressPage ? "공정률 관리" : "대시보드"}</h1>
+        <span style={{ color: "#7F97AC", fontSize: 12, fontFamily: "IBM Plex Mono" }}>{isProgressPage ? "호선별 판넬 공정 진행 · 모든 기기 공유" : "호선별 소모 현황"}</span>
+        <div style={{ marginLeft: "auto", display: "none" }}>
           {layoutEdit && (
             <>
               <span style={{ fontSize: 11.5, color: "#7DB4FF" }}>제목줄을 끌면 이동 · 오른쪽 아래 ◢를 끌면 크기 조절</span>
@@ -6734,7 +6743,7 @@ const filteredTotalText = useMemo(() => {
         </div>
       </div>
 
-      <div className="dash-stats">
+      <div className="dash-stats" style={{ display: "none" }}>
         <StatCard label="관리 품목 수" value={items.length} unit="종" icon={Package} color="#5EC8FF" />
         <StatCard label="누적 입고" value={totalInQty.toLocaleString()} unit="" icon={ArrowDownToLine} color="#35D08C" onClick={() => setHistoryModal("in")} />
         <StatCard label="누적 출고" value={cumulativeLoaded ? totalOutQty.toLocaleString() : "계산 중..."} unit="" icon={ArrowUpFromLine} color="#F5A623" onClick={() => setHistoryModal("out")} />
@@ -7350,7 +7359,7 @@ const filteredTotalText = useMemo(() => {
                       <th style={{ width: 40, textAlign: "center" }}>No</th>
                       <th>호선 / 공사명</th>
                       <th>프로젝트</th>
-                      <th>판넬 / 아이템</th>
+                      <th>프로젝트 코드</th>
                       <th>작업업체</th>
                       <th style={{ width: 92 }}>납기</th>
                       <th style={{ width: 104 }}>상태</th>
@@ -7392,10 +7401,9 @@ const filteredTotalText = useMemo(() => {
                       return (
                         <tr
                           key={r.id}
-                          onClick={r.hasPanels ? () => setPanelModalId(r.id) : undefined}
-                          title={r.hasPanels ? "눌러서 판넬별 세부 공정 보기" : undefined}
+
                           style={{
-                            cursor: r.hasPanels ? "pointer" : "default",
+                            cursor: "default",
                             background: late ? "rgba(239,83,80,0.07)" : undefined,
                             opacity: r.status === "납품완료" ? 0.7 : 1,
                           }}
@@ -7405,12 +7413,17 @@ const filteredTotalText = useMemo(() => {
                             <div style={{ fontWeight: 700 }}>{r.ship || "-"}</div>
                             {r.hasPanels && (
                               <div style={{ marginTop: 4 }}>
-                                <span style={{
-                                  display: "inline-flex", alignItems: "center", gap: 5, fontWeight: 700, fontSize: 11.5, whiteSpace: "nowrap",
-                                  color: "#7DD3FC", background: "#38BDF81f", border: "1px solid #38BDF855", borderRadius: 7, padding: "1px 8px",
-                                }}>
+                                <button
+                                  type="button"
+                                  onClick={() => setPanelModalId(r.id)}
+                                  title="눌러서 판넬별 세부 공정 보기"
+                                  style={{
+                                    display: "inline-flex", alignItems: "center", gap: 5, fontWeight: 700, fontSize: 11.5, whiteSpace: "nowrap", cursor: "pointer",
+                                    color: "#7DD3FC", background: "#38BDF81f", border: "1px solid #38BDF855", borderRadius: 7, padding: "1px 8px",
+                                  }}
+                                >
                                   🧩 판넬 {r.panelCount}개 ›
-                                </span>
+                                </button>
                                 <div style={{ fontSize: 10.5, color: "#7F97AC", marginTop: 3, fontFamily: "IBM Plex Mono", whiteSpace: "nowrap" }}>
                                   출고 {c.shipped} · 완료 {c.done} · 진행 {c.prog}
                                   {c.delay + c.problem > 0 && <span style={{ color: "#EF5350" }}> · 지연/문제 {c.delay + c.problem}</span>}

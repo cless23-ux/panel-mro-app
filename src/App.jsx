@@ -6850,45 +6850,108 @@ const filteredTotalText = useMemo(() => {
     }
   };
 
-  const deleteProgFolder = async (f) => {
-    const rows = progRows.filter((r) => folderOf(r) === f.id);
-    const rowIds = new Set(rows.map((r) => r.id));
-    const panelList = progPanels.filter((p) => rowIds.has(p.rowId));
-    if (!window.confirm(
-      rows.length
-        ? `[${f.label}] 폴더를 삭제할까요?\n\n안에 있는 공정 ${rows.length}건과 판넬 ${panelList.length}개도 함께 삭제됩니다.\n(되돌릴 수 없습니다)`
-        : `[${f.label}] 폴더를 삭제할까요?`
-    )) return;
-    if (rows.length && !window.confirm(`정말 삭제할까요?\n공정 ${rows.length}건, 판넬 ${panelList.length}개가 사라집니다.`)) return;
+  /* 폴더 오른쪽 클릭 메뉴 */
+  const [folderMenu, setFolderMenu] = useState(null); // { id, x, y }
+  useEffect(() => {
+    if (!folderMenu) return undefined;
+    const onKey = (e) => { if (e.key === "Escape") setFolderMenu(null); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [folderMenu]);
 
-    setProgRows((prev) => prev.filter((r) => !rowIds.has(r.id)));
-    setProgPanels((prev) => prev.filter((p) => !rowIds.has(p.rowId)));
+  // 공정이 들어 있는 폴더는 자동 저장 (공정을 모두 지워도 폴더가 남도록)
+  useEffect(() => {
+    if (!isProgressPage) return;
+    const stored = new Set(folderStore.map((f) => f.name));
+    const missing = progFolders.filter((f) => f.id !== PROG_NONE && f.count > 0 && !stored.has(f.id));
+    if (!missing.length) return;
+    const at = nowStr();
+    setFolderStore((p) => [...p, ...missing.map((f) => ({ name: f.id, at }))]);
+    if (!supabase) return;
+    supabase
+      .from("ship_issue_admin")
+      .upsert(
+        missing.map((f) => ({ key: `progfolder:${f.id}`, value: JSON.stringify({ at }), updated_at: new Date().toISOString() })),
+        { onConflict: "key", ignoreDuplicates: true }
+      )
+      .then(({ error }) => { if (error) console.warn("폴더 자동 저장 실패:", error); });
+  }, [progFolders, folderStore, isProgressPage]);
+
+  // 폴더 삭제: 비어 있을 때만 가능
+  const deleteProgFolder = async (f) => {
+    if (f.id === PROG_NONE) return;
+    const inside = progRows.filter((r) => folderOf(r) === f.id).length;
+    if (inside > 0) {
+      alert(`폴더 안에 공정 ${inside}건이 있어서 삭제할 수 없습니다.\n공정을 모두 삭제하거나 다른 폴더로 옮긴 뒤 삭제해주세요.`);
+      return;
+    }
+    if (!window.confirm(`[${f.label}] 폴더를 삭제할까요?`)) return;
+
     setFolderStore((prev) => prev.filter((x) => x.name !== f.id));
     if (progFolder === f.id) chooseFolder("");
-    if (panelModalId && rowIds.has(panelModalId)) setPanelModalId(null);
     if (!supabase) return;
 
     progSavingRef.current += 1;
     progVerRef.current += 1;
     try {
-      const keys = [
-        `progfolder:${f.id}`,
-        ...rows.map((r) => `prog:${r.id}`),
-        ...panelList.map((p) => `pnl:${p.rowId}:${p.id}`),
-      ];
-      for (let i = 0; i < keys.length; i += 100) {
-        const { error } = await supabase.from("ship_issue_admin").delete().in("key", keys.slice(i, i + 100));
-        if (error) throw error;
-      }
+      const { error } = await supabase.from("ship_issue_admin").delete().eq("key", `progfolder:${f.id}`);
+      if (error) throw error;
     } catch (e) {
       console.error("폴더 삭제 오류:", e);
       alert("폴더 삭제에 실패했습니다.");
-      loadProgress();
+      setFolderStore((prev) => (prev.some((x) => x.name === f.id) ? prev : [...prev, { name: f.id, at: nowStr() }]));
     } finally {
       progSavingRef.current -= 1;
     }
   };
 
+  // 폴더 이름 수정: 폴더 안 공정들의 프로젝트 이름도 함께 바뀜
+  const renameProgFolder = async (f) => {
+    if (f.id === PROG_NONE) return;
+    const input = window.prompt(`[${f.label}] 폴더의 새 이름을 입력하세요.`, f.label);
+    const name = String(input || "").trim();
+    if (!name || name === f.id) return;
+    if (name === PROG_NONE || name === "미분류") { alert("사용할 수 없는 이름입니다."); return; }
+    if (progFolders.some((x) => x.id !== f.id && x.id.toLowerCase() === name.toLowerCase())) {
+      alert("이미 같은 이름의 폴더가 있습니다.");
+      return;
+    }
+
+    const rows = progRows.filter((r) => folderOf(r) === f.id);
+    const at = (folderStore.find((x) => x.name === f.id) || {}).at || nowStr();
+
+    setProgRows((prev) => prev.map((r) => (folderOf(r) === f.id ? { ...r, project: name } : r)));
+    setFolderStore((prev) => [...prev.filter((x) => x.name !== f.id && x.name !== name), { name, at }]);
+    if (progFolder === f.id) setProgFolder(name);
+    if (!supabase) return;
+
+    progSavingRef.current += 1;
+    progVerRef.current += 1;
+    try {
+      const nowIso = new Date().toISOString();
+      const up = await supabase
+        .from("ship_issue_admin")
+        .upsert({ key: `progfolder:${name}`, value: JSON.stringify({ at }), updated_at: nowIso }, { onConflict: "key" });
+      if (up.error) throw up.error;
+      const del = await supabase.from("ship_issue_admin").delete().eq("key", `progfolder:${f.id}`);
+      if (del.error) throw del.error;
+
+      for (let i = 0; i < rows.length; i += 100) {
+        const chunk = rows.slice(i, i + 100).map((r) => {
+          const { id, hasPanels, panelCount, roll, ...rest } = r;
+          return { key: `prog:${id}`, value: JSON.stringify({ ...rest, project: name, updatedAt: nowStr() }), updated_at: nowIso };
+        });
+        const { error } = await supabase.from("ship_issue_admin").upsert(chunk, { onConflict: "key" });
+        if (error) throw error;
+      }
+    } catch (e) {
+      console.error("폴더 이름 수정 오류:", e);
+      alert("폴더 이름 수정에 실패했습니다. 잠시 뒤 화면이 서버 기준으로 다시 맞춰집니다.");
+      loadProgress();
+    } finally {
+      progSavingRef.current -= 1;
+    }
+  };
   // 선택한 폴더 안의 호선 목록 (하위 폴더 역할)
   const progFolderShips = useMemo(() => {
     const m = new Map();
@@ -7602,20 +7665,14 @@ const filteredTotalText = useMemo(() => {
                   <div
                     key={f.id}
                     onClick={() => chooseFolder(f.id)}
-                    title={`${f.label} 열기`}
+                    title={`${f.label} · 오른쪽 클릭: 이름 수정 / 삭제`}
+                    onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setFolderMenu({ id: f.id, x: e.clientX, y: e.clientY }); }}
                     style={{
                       position: "relative", cursor: "pointer", padding: "14px 14px 12px", borderRadius: 14,
                       background: "#0B1C2C", border: `1px solid ${f.late > 0 ? "#EF535077" : "#1F3B54"}`,
                     }}
                   >
-                    <button
-                      type="button"
-                      title="폴더 삭제"
-                      onClick={(e) => { e.stopPropagation(); deleteProgFolder(f); }}
-                      style={{ position: "absolute", top: 8, right: 8, background: "none", border: "none", color: "#EF5350", cursor: "pointer", padding: 4, display: "flex", opacity: 0.8 }}
-                    >
-                      <Trash2 size={14} />
-                    </button>
+
                     <div style={{ fontSize: 38, lineHeight: 1 }}>📁</div>
                     <div style={{ marginTop: 8, fontSize: 15, fontWeight: 800, color: f.id === PROG_NONE ? "#F5A623" : "#7DD3FC", wordBreak: "break-word" }}>
                       {f.label}
@@ -8196,6 +8253,64 @@ const filteredTotalText = useMemo(() => {
           </div>
         </div>
       )}
+      {folderMenu && (() => {
+        const f = progFolders.find((x) => x.id === folderMenu.id);
+        if (!f) return null;
+        const isNone = f.id === PROG_NONE;
+        const canDelete = !isNone && f.count === 0;
+        const menuBtn = (enabled, color) => ({
+          display: "block", width: "100%", textAlign: "left", padding: "9px 14px", background: "none", border: "none",
+          cursor: enabled ? "pointer" : "not-allowed", opacity: enabled ? 1 : 0.45, color, fontSize: 13, fontWeight: 600, whiteSpace: "nowrap",
+        });
+        return (
+          <>
+            <div
+              onMouseDown={() => setFolderMenu(null)}
+              onContextMenu={(e) => { e.preventDefault(); setFolderMenu(null); }}
+              style={{ position: "fixed", inset: 0, zIndex: 2600 }}
+            />
+            <div
+              style={{
+                position: "fixed", zIndex: 2700, minWidth: 210, padding: "4px 0", borderRadius: 10,
+                left: Math.max(8, Math.min(folderMenu.x, window.innerWidth - 230)),
+                top: Math.max(8, Math.min(folderMenu.y, window.innerHeight - 190)),
+                background: "#0F2233", border: "1px solid #38BDF888", boxShadow: "0 14px 36px rgba(0,0,0,0.55)",
+                fontFamily: "Pretendard, 'Noto Sans KR', 'Malgun Gothic', sans-serif",
+              }}
+            >
+              <div style={{ padding: "7px 14px 8px", fontSize: 12, fontWeight: 800, color: "#7DD3FC", borderBottom: "1px solid #1F3B54" }}>
+                📁 {f.label}
+              </div>
+              <button type="button" style={menuBtn(true, "#E7EEF5")} onClick={() => { setFolderMenu(null); chooseFolder(f.id); }}>
+                📂 열기
+              </button>
+              <button
+                type="button"
+                disabled={isNone}
+                style={menuBtn(!isNone, "#E7EEF5")}
+                onClick={() => { if (isNone) return; setFolderMenu(null); renameProgFolder(f); }}
+              >
+                ✏️ 이름 수정
+              </button>
+              <button
+                type="button"
+                disabled={!canDelete}
+                style={menuBtn(canDelete, "#FF8A80")}
+                onClick={() => { if (!canDelete) return; setFolderMenu(null); deleteProgFolder(f); }}
+              >
+                🗑 폴더 삭제
+              </button>
+              {!canDelete && (
+                <div style={{ padding: "2px 14px 8px", fontSize: 10.5, color: "#7F97AC", maxWidth: 220, lineHeight: 1.4 }}>
+                  {isNone
+                    ? "자동으로 만들어지는 폴더라 수정 · 삭제할 수 없어요"
+                    : `비어 있을 때만 삭제할 수 있어요 (공정 ${f.count}건)`}
+                </div>
+              )}
+            </div>
+          </>
+        );
+      })()}
       {rankDetail && (
         <div
           onClick={() => setRankDetailCode(null)}

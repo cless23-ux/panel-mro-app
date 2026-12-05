@@ -4921,7 +4921,7 @@ function gaugeClick(st, idx) {
 }
 function gaugeSegStyle(v) {
   const base = {
-    flex: 1, minWidth: 0, height: 24, borderRadius: 5, padding: 0, cursor: "pointer", position: "relative",
+    flex: "0 0 78px",width: 78, minWidth: 78, height: 24, borderRadius: 5, padding: 0, cursor: "pointer", position: "relative",
     fontSize: 10.5, fontWeight: 800, whiteSpace: "nowrap", overflow: "hidden", lineHeight: 1,
   };
   if (v === "완료") return { ...base, background: "#35D08C", color: "#07151F", border: "1px solid #35D08C" };
@@ -5461,9 +5461,9 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
                       />
                     </th>
                     <th style={{ ...thS, width: 30, textAlign: "center" }}>No</th>
-                    <th style={{ ...thS, width: 96, textAlign: "center" }}>구분</th>
+                    <th style={{ ...thS, width: 64, textAlign: "center" }}>구분</th>
 
-                    <th style={{ ...thS, width: 150 }}>판넬</th>
+                    <th style={{ ...thS, width: 190 }}>판넬</th>
                     <th style={{ ...thS, minWidth: 480 }} title={hintText}>
                       공정 게이지
                       <span style={{ marginLeft: 8, fontWeight: 400, fontSize: 10.5, color: "#4E6B82" }}>
@@ -5502,7 +5502,7 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
                                 onChange={(e) => setTag(p, e.target.value)}
                                 title="구분 선택 (선택 안 하면 빈 칸)"
                                 style={{
-                                  width: 86, height: 26, padding: "0 4px", borderRadius: 6, fontSize: 11.5, fontWeight: 800,
+                                  width: 64, height: 26, padding: "0 3px", borderRadius: 6, fontSize: 11.5, fontWeight: 800,
                                   cursor: "pointer", outline: "none", textAlign: "center", textAlignLast: "center",
                                   color: tc || "#E7EEF5", background: tc ? `${tc}22` : "#0B1C2C", border: `1px solid ${tc ? `${tc}88` : "#1F3B54"}`,
                                 }}
@@ -5516,7 +5516,7 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
                           })()}
                         </td>
                         <td style={tdS}>
-                          <PanelTextInput value={p.name} onCommit={(v) => { if (v) setField(p, "name", v); }} style={{ width: 142, fontWeight: 700, color: "#38BDF8" }} />
+                          <PanelTextInput value={p.name} onCommit={(v) => { if (v) setField(p, "name", v); }} style={{ width: 182, fontWeight: 700, color: "#38BDF8" }} />
                         </td>
                         <td style={tdS}>
                           <div style={{ display: "flex", alignItems: "center", gap: 2 }}>

@@ -5814,7 +5814,8 @@ function Dashboard({ items, txs, loadCumulativeOutTxs, onDeleteTransactions, onS
   const RECENT_PAGE_SIZE = 10;
 
   /* ---- 대시보드 창 배치 (순서 · 크기 · 숨김 / 이 기기에 저장) ---- */
-  const DASH_LAYOUT_KEY = "panel:dashLayout2";
+  const DASH_LAYOUT_KEY = "panel:dashLayout3"; // (예전 배치는 한 번 초기화됩니다)
+  const DASH_SHOWN = ["recent", "alert", "chart"]; // 대시보드에 나오는 창
   const DASH_COLS = 12;      // 가로 12칸 격자
   const DASH_ROW_H = 40;     // 세로 1칸 높이(px)
   const DASH_GAP = 10;       // 칸 사이 간격(px)
@@ -5828,14 +5829,14 @@ function Dashboard({ items, txs, loadCumulativeOutTxs, onDeleteTransactions, onS
     { id: "progress", label: "공정률 관리" },
   ];
   const DASH_DEFAULT_LAYOUT = {
-    order: ["board", "chart", "detail", "alert", "recent", "rank"],
+    order: ["recent", "alert", "chart", "board", "detail", "rank"],
     hidden: [],
     size: {
       board: { w: 12, h: 9 },
-      chart: { w: 5, h: 14 },
+      chart: { w: 12, h: 16 },
       detail: { w: 4, h: 14 },
-      alert: { w: 3, h: 7 },
-      recent: { w: 3, h: 7 },
+      alert: { w: 5, h: 10 },
+      recent: { w: 7, h: 10 },
       rank: { w: 5, h: 14 },
       progress: { w: 12, h: 13 },
     },
@@ -5845,7 +5846,7 @@ function Dashboard({ items, txs, loadCumulativeOutTxs, onDeleteTransactions, onS
     const base = DASH_DEFAULT_LAYOUT;
     try {
       const ids = DASH_PANELS.map((p) => p.id);
-      const order = Array.isArray(raw?.order) ? raw.order.filter((id) => ids.includes(id)) : [];
+      const order = Array.isArray(raw?.order) ? raw.order.filter((id) => ids.includes(id)) : [...base.order];
       if (!order.includes("board")) order.unshift("board");
       ids.forEach((id) => { if (!order.includes(id)) order.push(id); });
       const hidden = Array.isArray(raw?.hidden) ? raw.hidden.filter((id) => ids.includes(id)) : [];
@@ -5925,11 +5926,11 @@ function Dashboard({ items, txs, loadCumulativeOutTxs, onDeleteTransactions, onS
   // 각 창의 위치(순서)·크기·숨김 스타일
   const panelStyle = (id) => {
     const s = dashLayout.size[id];
-    const hidden = mode === "progress" ? id !== "progress" : !["chart", "detail", "alert"].includes(id); // 화면마다 필요한 패널 하나만 표시
+    const hidden = mode === "progress" ? id !== "progress" : (!DASH_SHOWN.includes(id) || dashLayout.hidden.includes(id)); // 화면마다 필요한 패널 하나만 표시
     return {
-      gridColumn: `span ${mode === "progress" ? DASH_COLS : (id === "chart" ? 5 : id === "detail" ? 4 : 3)}`,
-      gridRow: `span ${mode === "progress" ? 20 : 16}`,
-      order: mode === "progress" ? 0 : ["chart", "detail", "alert"].indexOf(id),
+      gridColumn: `span ${mode === "progress" ? DASH_COLS : s.w}`,
+      gridRow: `span ${mode === "progress" ? 20 : s.h}`,
+      order: mode === "progress" ? 0 : dashLayout.order.indexOf(id),
       position: "relative",
       ...(hidden ? { display: "none" } : null),
       ...(layoutEdit ? {
@@ -6500,6 +6501,26 @@ const filteredTotalText = useMemo(() => {
   useEffect(() => {
     if (recentPage > recentTotalPages) setRecentPage(recentTotalPages);
   }, [recentPage, recentTotalPages]);
+
+   /* ---- 일일 출고 이력 (날짜를 넘겨가며 하루치 출고 보기) ---- */
+  const dailyToday = () => nowStr().slice(0, 10);
+  const [dailyDate, setDailyDate] = useState(dailyToday);
+  const shiftDailyDate = (delta) => {
+    const d = new Date(`${dailyDate || dailyToday()}T00:00:00`);
+    d.setDate(d.getDate() + delta);
+    const pad = (n) => String(n).padStart(2, "0");
+    setDailyDate(`${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`);
+  };
+  const dailyOuts = useMemo(
+    () => chartOutTxs
+      .filter((t) => String(t.at || "").replace("T", " ").startsWith(dailyDate))
+      .sort((a, b) => String(b.at || "").localeCompare(String(a.at || ""))),
+    [chartOutTxs, dailyDate]
+  );
+  const dailyShipCount = useMemo(
+    () => new Set(dailyOuts.map((t) => String(t.shipNo || "").trim()).filter(Boolean)).size,
+    [dailyOuts]
+  );
 
   /* ---- 불출 진행 현황 (호선별 카드) ---- */
   const [boardDays, setBoardDays] = useState(() => {
@@ -7183,7 +7204,7 @@ const filteredTotalText = useMemo(() => {
           {layoutEdit && (
             <>
               <span style={{ fontSize: 11.5, color: "#7DB4FF" }}>제목줄을 끌면 이동 · 오른쪽 아래 ◢를 끌면 크기 조절</span>
-              {DASH_PANELS.map((p) => {
+              {DASH_PANELS.filter((p) => DASH_SHOWN.includes(p.id)).map((p) => {
                 const hidden = dashLayout.hidden.includes(p.id);
                 return (
                   <button
@@ -7368,30 +7389,8 @@ const filteredTotalText = useMemo(() => {
             <div style={{ minWidth: 0 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 8, color: "#E7EEF5", fontSize: 14, fontWeight: 700 }}>
                 <span style={{ width: 3, height: 16, borderRadius: 3, background: "#3B82F6", display: "inline-block" }} />
-                호선별 부자재 소모 현황
+                호선별 부자재 누적 상세 이력
                 <span style={{ color: "#5E86A3", fontSize: 10.5, fontWeight: 500 }}>{PERIOD_META[period].label} 기준</span>
-              </div>
-
-              <div style={{ display: "flex", gap: 6, marginTop: 8, flexWrap: "wrap" }}>
-                {Object.entries(PERIOD_META).map(([id, meta]) => {
-                  const on = period === id;
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => setPeriod(id)}
-                      style={{
-                        padding: "4px 10px", borderRadius: 7, fontSize: 11, fontWeight: 700, cursor: "pointer",
-                        whiteSpace: "nowrap",
-                        border: `1px solid ${on ? "#3B82F6" : "#1F3B54"}`,
-                        background: on ? "#3B82F622" : "#0B1C2C",
-                        color: on ? "#7DB4FF" : "#7F97AC",
-                      }}
-                    >
-                      {meta.label}
-                    </button>
-                  );
-                })}
               </div>
             </div>
 
@@ -7551,74 +7550,6 @@ const filteredTotalText = useMemo(() => {
                 </div>
               </div>
             </>
-          )}
-        </Card>
-
-        {/* ② 자재별 소모량 상세 */}
-        <Card className="dash-detail" style={{ padding: 14, ...panelStyle("detail") }} {...panelDrag("detail")}>
-          {renderChrome("detail")}
-          <div
-            style={{
-              fontFamily: "'IBM Plex Mono', monospace", fontSize: 12, letterSpacing: "0.1em",
-              color: "#5E86A3", textTransform: "uppercase", display: "flex", alignItems: "center", gap: 8,
-              marginBottom: 10, flexShrink: 0,
-            }}
-          >
-            <span style={{ width: 14, height: 2, background: "#F5A623", display: "inline-block" }} />
-            자재별 소모량 상세 · {PERIOD_META[period].label}
-          </div>
-
-          {filteredConsumption.length === 0 ? (
-            <EmptyState icon={ScanLine} text="표시할 소모 내역이 없습니다." color="#5E86A3" />
-          ) : (
-            <div style={{ background: "#091827", border: "1px solid #1F3B54", borderRadius: 9, overflow: "hidden", display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
-              <div
-                style={{
-                  display: "flex", alignItems: "center", justifyContent: "space-between", padding: "7px 12px",
-                  borderBottom: "1px solid #1F3B54", color: "#7F97AC", fontSize: 10.5, fontWeight: 700,
-                  letterSpacing: "0.04em", flexShrink: 0,
-                }}
-              >
-                <span>사용 자재</span>
-                <span>소모량</span>
-              </div>
-              <div style={{ position: "relative", flex: 1, minHeight: 0 }}>
-                <div style={{ position: "absolute", inset: 0, overflowY: "auto" }}>
-                  {filteredConsumption.map((item, idx) => (
-                    <div
-                      key={item.code}
-                      style={{
-                        display: "grid", gridTemplateColumns: "28px minmax(0, 1fr) auto", alignItems: "center",
-                        gap: 7, padding: "7px 12px",
-                        borderBottom: idx === filteredConsumption.length - 1 ? "none" : "1px solid #142A3D",
-                      }}
-                    >
-                      <span style={{ color: idx < 3 ? "#38BDF8" : "#4E6B82", fontSize: 10, fontFamily: "IBM Plex Mono", fontWeight: 700 }}>
-                        {String(idx + 1).padStart(2, "0")}
-                      </span>
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ color: "#E7EEF5", fontWeight: 600, fontSize: 12, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={item.name}>
-                          {item.name}
-                        </div>
-                        <div style={{ color: "#5E86A3", fontSize: 9.5, marginTop: 1, fontFamily: "IBM Plex Mono", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                          {item.code}
-                        </div>
-                      </div>
-                      <div style={{ textAlign: "right", whiteSpace: "nowrap" }}>
-                        <div style={{ color: "#F5A623", fontWeight: 700, fontSize: 12.5, fontFamily: "IBM Plex Mono" }}>
-                          {item.qty} {item.unit}
-                        </div>
-                        <div style={{ fontSize: 10, fontFamily: "IBM Plex Mono", marginTop: 1 }}>
-                          <span style={{ color: "#F5A623" }}>정 {item.plan}</span>
-                          <span style={{ color: "#5E86A3" }}> · </span>
-                          <span style={{ color: "#38BDF8" }}>추 {item.extra}</span>
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
           )}
         </Card>
 
@@ -8140,34 +8071,66 @@ const filteredTotalText = useMemo(() => {
           )}
         </Card>
 
-        {/* ④ 최근 입출고 이력 */}
+        {/* ④ 일일 출고 이력 */}
         <Card className="dash-recent" style={{ padding: 14, ...panelStyle("recent") }} {...panelDrag("recent")}>
           {renderChrome("recent")}
-          <SectionLabel>최근 입출고 이력</SectionLabel>
-          {recent.length === 0 ? (
-            <EmptyState icon={ScanLine} text="입출고 이력이 아직 없습니다." color="#5E86A3" />
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap", marginBottom: 10, flexShrink: 0 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, color: "#E7EEF5", fontSize: 14, fontWeight: 700, flexWrap: "wrap" }}>
+              <span style={{ width: 3, height: 16, borderRadius: 3, background: "#F5A623", display: "inline-block" }} />
+              📦 일일 출고 이력
+              <span style={{ color: "#5E86A3", fontSize: 10.5, fontWeight: 500 }}>
+                {dailyOuts.length}건 · {dailyShipCount}개 호선
+              </span>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <button
+                type="button"
+                onClick={() => shiftDailyDate(-1)}
+                title="전날"
+                style={{ width: 28, height: 28, borderRadius: 7, border: "1px solid #274460", background: "#0B1C2C", color: "#9FB4C7", cursor: "pointer", padding: 0 }}
+              >◀</button>
+              <input
+                type="date"
+                value={dailyDate}
+                onChange={(e) => setDailyDate(e.target.value)}
+                style={{ height: 28, padding: "0 8px", fontSize: 12, borderRadius: 7, outline: "none", background: "#0B1C2C", border: "1px solid #315775", color: "#E7EEF5", colorScheme: "dark" }}
+              />
+              <button
+                type="button"
+                onClick={() => shiftDailyDate(1)}
+                title="다음날"
+                style={{ width: 28, height: 28, borderRadius: 7, border: "1px solid #274460", background: "#0B1C2C", color: "#9FB4C7", cursor: "pointer", padding: 0 }}
+              >▶</button>
+              <button
+                type="button"
+                onClick={() => setDailyDate(dailyToday())}
+                style={{
+                  height: 28, padding: "0 10px", borderRadius: 7, fontSize: 11.5, fontWeight: 700, cursor: "pointer",
+                  border: `1px solid ${dailyDate === dailyToday() ? "#F5A623" : "#274460"}`,
+                  background: dailyDate === dailyToday() ? "#F5A62322" : "#0B1C2C",
+                  color: dailyDate === dailyToday() ? "#F5A623" : "#9FB4C7",
+                }}
+              >오늘</button>
+            </div>
+          </div>
+
+          {dailyOuts.length === 0 ? (
+            <EmptyState icon={ScanLine} text={`${dailyDate || "선택한 날짜"}에는 출고 이력이 없습니다.`} color="#5E86A3" />
           ) : (
-            <>
-              <div style={{ flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", gap: 6, paddingRight: 4 }}>
-                {recent.map((t) => {
-                  const outKind = t.type === "out" ? getIssueKind(t) : null;
-                  const color = t.type === "in" ? "#35D08C" : t.type === "return" || t.type === "borrow_return" ? "#22D3EE" : t.type === "borrow" ? "#FB7185" : outKind === "추가건" ? "#38BDF8" : "#F5A623";
-                  const label = t.type === "in" ? "입고" : t.type === "return" ? "반납" : t.type === "borrow" ? "차용" : t.type === "borrow_return" ? "차용반납" : outKind || "출고";
+            <div style={{ position: "relative", flex: 1, minHeight: 0 }}>
+              <div style={{ position: "absolute", inset: 0, overflowY: "auto", display: "flex", flexDirection: "column", gap: 6, paddingRight: 4 }}>
+                {dailyOuts.map((t) => {
+                  const kind = getIssueKind(t);
+                  const color = kind === "추가건" ? "#38BDF8" : "#F5A623";
+                  const time = String(t.at || "").replace("T", " ").slice(11, 16);
                   const meta = [t.shipNo, t.project, t.worker].filter(Boolean).join(" · ");
                   return (
-                    <div
-                      key={t.id}
-                      style={{ flexShrink: 0, background: "#0B1C2C", border: "1px solid #1F3B54", borderRadius: 8, padding: "6px 10px" }}
-                    >
+                    <div key={t.id} style={{ flexShrink: 0, background: "#0B1C2C", border: "1px solid #1F3B54", borderRadius: 8, padding: "7px 10px" }}>
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
                         <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-                          <span
-                            style={{
-                              fontFamily: "IBM Plex Mono", fontSize: 10, padding: "1px 6px", borderRadius: 6,
-                              fontWeight: 600, color, background: `${color}1a`, flexShrink: 0,
-                            }}
-                          >
-                            {label}
+                          <span style={{ fontFamily: "IBM Plex Mono", fontSize: 11, color: "#7F97AC", flexShrink: 0 }}>{time}</span>
+                          <span style={{ fontFamily: "IBM Plex Mono", fontSize: 10, padding: "1px 6px", borderRadius: 6, fontWeight: 600, color, background: `${color}1a`, flexShrink: 0 }}>
+                            {kind}
                           </span>
                           <span style={{ fontWeight: 700, fontSize: 12.5, color: "#E7EEF5", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={t.itemName}>
                             {t.itemName}
@@ -8177,35 +8140,14 @@ const filteredTotalText = useMemo(() => {
                           {t.qty} {t.unit}
                         </span>
                       </div>
-                      <div style={{ display: "flex", justifyContent: "space-between", gap: 8, marginTop: 3, fontSize: 10, color: "#5E86A3" }}>
-                        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{meta || "-"}</span>
-                        <span style={{ fontFamily: "IBM Plex Mono", whiteSpace: "nowrap", flexShrink: 0 }}>{t.at}</span>
+                      <div style={{ marginTop: 3, fontSize: 10.5, color: "#5E86A3", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={meta}>
+                        {meta || "-"}
                       </div>
                     </div>
                   );
                 })}
               </div>
-
-              {recentAll.length > RECENT_PAGE_SIZE && (
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 10, marginTop: 8, flexShrink: 0 }}>
-                  <button
-                    type="button"
-                    onClick={() => setRecentPage((p) => Math.max(1, p - 1))}
-                    disabled={recentPage <= 1}
-                    style={{ padding: "4px 10px", borderRadius: 7, fontSize: 11.5, border: "1px solid #274460", background: "#0B1C2C", color: recentPage <= 1 ? "#395268" : "#9FB4C7", cursor: recentPage <= 1 ? "default" : "pointer" }}
-                  >이전</button>
-                  <span style={{ fontSize: 11, color: "#7F97AC", fontFamily: "IBM Plex Mono" }}>
-                    {recentPage} / {recentTotalPages}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setRecentPage((p) => Math.min(recentTotalPages, p + 1))}
-                    disabled={recentPage >= recentTotalPages}
-                    style={{ padding: "4px 10px", borderRadius: 7, fontSize: 11.5, border: "1px solid #274460", background: "#0B1C2C", color: recentPage >= recentTotalPages ? "#395268" : "#9FB4C7", cursor: recentPage >= recentTotalPages ? "default" : "pointer" }}
-                  >다음</button>
-                </div>
-              )}
-            </>
+            </div>
           )}
         </Card>
       </div>

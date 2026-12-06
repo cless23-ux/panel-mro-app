@@ -1161,6 +1161,28 @@ const inputStyle = {
 /* ---------------- 동시사용 재고 원자적 처리 ---------------- */
 async function applyStockTransactionsAtomic(operations) {
   if (!supabase) throw new Error("Supabase가 연결되어 있지 않습니다.");
+  // 사용금지 품목 확인: 새로 등록하는 입고 · 불출 · 차용만 막고, 취소/원복/반납은 허용
+  const BLOCK_TX_TYPES = ["in", "out", "borrow", "inventory_out"];
+  const checkCodes = Array.from(new Set(
+    (operations || [])
+      .filter((op) => op && op.tx && BLOCK_TX_TYPES.includes(op.tx.type))
+      .map((op) => String(op.code))
+  ));
+  if (checkCodes.length) {
+    const { data: blockedRows, error: blockErr } = await supabase
+      .from("items")
+      .select("code, name")
+      .in("code", checkCodes)
+      .eq("blocked", true);
+    if (blockErr) {
+      console.warn("사용금지 확인 실패(blocked 열이 없을 수 있습니다):", blockErr);
+    } else if (blockedRows && blockedRows.length) {
+      throw new Error(
+        `사용금지 품목입니다: ${blockedRows.map((r) => `[${r.code}] ${r.name}`).join(", ")}\n` +
+        `자재마스터에서 '사용금지'를 해제한 뒤 사용해주세요.`
+      );
+    }
+  }
   const { data, error } = await supabase.rpc("mro_apply_stock_transactions", {
     p_operations: operations,
   });
@@ -4709,7 +4731,7 @@ const PANEL_STAGES = [
   { k: "ship", label: "출고준비" },
 ];
 const PANEL_STAGE_OPTIONS = ["미착수", "진행", "완료", "지연", "문제"];
-const PANEL_SHIP_OPTIONS = ["미착수", "진행", "완료", "출고완료", "지연", "문제"];
+const PANEL_SHIP_OPTIONS = ["미착수", "완료", "출고완료", "지연", "문제"]; // '완료' = 준비완료
 // 공정률에 들어가는 단계 = 엑셀 수식(자재·어렌지·결선·파워TB 완료 수 ÷ 4)과 동일
 const PANEL_PCT_STAGES = ["mat", "arr", "wire", "tb"];
 // true 로 바꾸면 '자재·어렌지만 끝난 판넬'도 현재상태를 '진행'으로 표시 (엑셀 수식은 '미착수'로 나옴)
@@ -4721,6 +4743,15 @@ const PANEL_STATE_COLOR = {
 const PANEL_STATE_KEY = { "미착수": "idle", "진행": "prog", "완료": "done", "출고완료": "shipped", "지연": "delay", "문제": "problem" };
 
 function stageOptionsOf(k) { return k === "ship" ? PANEL_SHIP_OPTIONS : PANEL_STAGE_OPTIONS; }
+
+// 글자가 차지하는 대략적인 가로 길이(px) — 칸 너비를 글에 맞추는 데 사용
+function textPx(s, base = 7.2) {
+  return Array.from(String(s || "")).reduce((sum, ch) => {
+    if (/[\u3131-\uD79D]/.test(ch)) return sum + base * 1.75; // 한글
+    if (/[A-Z0-9]/.test(ch)) return sum + base * 1.15;        // 대문자 · 숫자
+    return sum + base;
+  }, 0);
+}
 function stateColorOf(s) { return PANEL_STATE_COLOR[s] || "#5E86A3"; }
 
 function makePanel(rowId, name, order) {
@@ -4898,7 +4929,7 @@ function gaugeClick(st, idx) {
   if (GAUGE_HOLD.includes(val)) return null;
 
   if (idx === last && GAUGE_DONE.includes(val)) {
-    cur[key] = val === "출고완료" ? "진행" : "출고완료";
+    cur[key] = val === "출고완료" ? "완료" : "출고완료";
     return cur;
   }
 
@@ -5032,6 +5063,15 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
   const roll = useMemo(() => rollupPanels(row, panels), [row, panels]);
   const cnt = roll.count;
   const issueCount = cnt.delay + cnt.problem;
+  // 가장 긴 글에 맞춘 칸 너비 (판넬 이름 · 메모)
+  const nameW = useMemo(
+    () => Math.min(380, Math.max(110, Math.ceil(panels.reduce((m, p) => Math.max(m, textPx(p.name, 8.4)), 0)) + 26)),
+    [panels]
+  );
+  const memoW = useMemo(
+    () => Math.min(480, Math.max(110, Math.ceil(panels.reduce((m, p) => Math.max(m, textPx(p.memo, 7.4)), 0)) + 26)),
+    [panels]
+  );
   const nextOrder = () => panels.reduce((m, p) => Math.max(m, Number(p.order) || 0), 0) + 1;
 
   const visible = useMemo(() => {
@@ -5052,7 +5092,20 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
   const pickerPanel = picker ? panels.find((p) => p.id === picker.panelId) : null;
 
   const setField = (p, key, v) => onSave([{ ...p, [key]: v }]);
-  const setStage = (p, k, v) => onSave([{ ...p, st: { ...(p.st || {}), [k]: v } }]);
+  const todayStr = () => nowStr().slice(0, 10);
+  // 출고완료가 되면 출고일을 오늘로 자동 등록 (이미 날짜가 있으면 유지), 출고완료가 아니면 날짜 삭제
+  const shipPatch = (p, st) => (st.ship === "출고완료" ? { shipDate: p.shipDate || todayStr() } : { shipDate: "" });
+  const setStage = (p, k, v) => {
+    const st = { ...(p.st || {}), [k]: v };
+    onSave([{ ...p, st, ...shipPatch(p, st) }]);
+  };
+
+  // 검사신청: 버튼을 누르면 작성완료 (예전에 글자로 적어 둔 값은 작성완료로 인정)
+  const inspDone = (p) => (p.inspReq !== undefined && p.inspReq !== null ? !!p.inspReq : !!String(p.owner || "").trim());
+  const toggleInsp = (p) => {
+    const next = !inspDone(p);
+    onSave([{ ...p, inspReq: next, inspReqAt: next ? nowStr() : "", owner: "" }]);
+  };
   const setNote = (p, k, v) => onSave([{ ...p, notes: { ...(p.notes || {}), [k]: v } }]);
   const setTag = (p, v) => onSave([{ ...p, tag: v, cls: false, ride: false }]);
   const setTagBulk = (v) => {
@@ -5080,7 +5133,7 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
     )) return;
 
     setUndo({ prev: p, label: p.name }); // 방금 변경을 되돌릴 수 있게 보관
-    onSave([{ ...p, st: next }]);
+    onSave([{ ...p, st: next, ...shipPatch(p, next) }]);
   };
 
   const openPicker = (e, p, stageKey) => {
@@ -5093,7 +5146,7 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
   const setAllStages = (p, status) => {
     const st = {};
     PANEL_STAGES.forEach((g) => { st[g.k] = status; });
-    onSave([{ ...p, st }]);
+    onSave([{ ...p, st, ...shipPatch(p, st) }]);
   };
 
   const addOne = () => {
@@ -5132,7 +5185,10 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
       alert(`'${PANEL_STAGES.find((g) => g.k === bulkStage).label}' 공정에는 '${bulkStatus}' 상태를 쓸 수 없습니다.`);
       return;
     }
-    onSave(selectedPanels.map((p) => ({ ...p, st: { ...(p.st || {}), [bulkStage]: bulkStatus } })));
+    onSave(selectedPanels.map((p) => {
+      const st = { ...(p.st || {}), [bulkStage]: bulkStatus };
+      return { ...p, st, ...shipPatch(p, st) };
+    }));
   };
 
   const deleteSelected = () => {
@@ -5180,7 +5236,7 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
           fin: find((c) => c.includes("마무리")),
           shipPrep: find((c) => c.includes("출고준비")),
           rev: find((c) => c.includes("REV")),
-          owner: find((c) => c.includes("담당자")),
+          owner: find((c) => c.includes("담당자") || c.includes("검사신청")),
           memo: find((c) => c.includes("메모")),
           check: find((c) => c.includes("확인")),
         };
@@ -5264,8 +5320,9 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
         "출고준비": s.ship || "미착수",
         "진행률": panelPercent(p) / 100,
         "현재상태": panelState(p),
+        "출고일": p.shipDate || "",
         "최종 REV": p.rev || "",
-        "담당자": p.owner || "",
+        "검사신청": inspDone(p) ? "OK" : "",
         "메모": p.memo || "",
         "확인": checkTextForExport(p),
         "문제 내용": PANEL_STAGES
@@ -5463,7 +5520,7 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
                     <th style={{ ...thS, width: 30, textAlign: "center" }}>No</th>
                     <th style={{ ...thS, width: 64, textAlign: "center" }}>구분</th>
 
-                    <th style={{ ...thS, width: 190 }}>판넬</th>
+                    <th style={{ ...thS, width: nameW }}>판넬</th>
                     <th style={{ ...thS, minWidth: 480 }} title={hintText}>
                       공정 게이지
                       <span style={{ marginLeft: 8, fontWeight: 400, fontSize: 10.5, color: "#4E6B82" }}>
@@ -5472,10 +5529,11 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
                     </th>
                     <th style={{ ...thS, width: 52, textAlign: "right" }}>진행률</th>
                     <th style={{ ...thS, width: 70 }}>현재상태</th>
+                    <th style={{ ...thS, width: 124 }}>출고일</th>
                     <th style={{ ...thS, width: 58 }}>REV</th>
-                    <th style={{ ...thS, width: 70 }}>검사신청</th>
-                    <th style={{ ...thS, width: 58 }}>확인</th>
-                    <th style={{ ...thS, minWidth: 120 }}>메모</th>
+                    <th style={{ ...thS, width: 96, textAlign: "center" }}>검사신청</th>
+
+                    <th style={{ ...thS, minWidth: memoW }}>메모</th>
                     <th style={{ ...thS, width: 28 }}></th>
                   </tr>
                 </thead>
@@ -5516,7 +5574,7 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
                           })()}
                         </td>
                         <td style={tdS}>
-                          <PanelTextInput value={p.name} onCommit={(v) => { if (v) setField(p, "name", v); }} style={{ width: 182, fontWeight: 700, color: "#38BDF8" }} />
+                          <PanelTextInput value={p.name} onCommit={(v) => { if (v) setField(p, "name", v); }} style={{ width: nameW - 8, fontWeight: 700, color: "#38BDF8" }} />
                         </td>
                         <td style={tdS}>
                           <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
@@ -5525,7 +5583,7 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
                               const noteTxt = String((p.notes || {})[g.k] || "").trim();
                               const text = (
                                 <>
-                                  {g.k === "ship" && v === "출고완료" ? "출고완료" : g.label}
+                                  {g.k === "ship" && v === "출고완료" ? "출고완료" : g.k === "ship" && v === "완료" ? "준비완료" : g.label}
                                   {noteTxt && (
                                     <span style={{ position: "absolute", top: 0, right: 0, width: 0, height: 0, borderTop: "8px solid #FFE08A", borderLeft: "8px solid transparent" }} />
                                   )}
@@ -5571,10 +5629,42 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
                         <td style={tdS}>
                           <span style={{ fontSize: 11, fontWeight: 700, padding: "1px 8px", borderRadius: 999, color: sc, background: `${sc}1f`, whiteSpace: "nowrap" }}>{state}</span>
                         </td>
-                        <td style={tdS}><PanelTextInput value={p.rev} onCommit={(v) => setField(p, "rev", v)} placeholder="X-1" style={{ width: 52 }} /></td>
-                        <td style={tdS}><PanelTextInput value={p.owner} onCommit={(v) => setField(p, "owner", v)} style={{ width: 64 }} /></td>
-                        <td style={tdS}><PanelTextInput value={p.check} onCommit={(v) => setField(p, "check", v)} placeholder="선급" style={{ width: 52 }} /></td>
-                        <td style={tdS}><PanelTextInput value={p.memo} onCommit={(v) => setField(p, "memo", v)} style={{ width: "100%", minWidth: 110 }} /></td>
+                       <td style={tdS}>
+                          {st.ship === "출고완료" && (
+                            <input
+                              type="date"
+                              value={p.shipDate || ""}
+                              onChange={(e) => setField(p, "shipDate", e.target.value)}
+                              title="출고일 (출고완료를 선택하면 오늘 날짜가 자동으로 들어갑니다)"
+                              style={{
+                                height: 26, width: 118, padding: "0 4px", fontSize: 11.5, borderRadius: 6, outline: "none",
+                                background: "#0B1C2C", border: "1px solid #2DD4BF88", color: "#7EE7D8", colorScheme: "dark",
+                              }}
+                            />
+                          )}
+                        </td>
+                        <td style={tdS}><PanelTextInput value={p.rev} onCommit={(v) => setField(p, "rev", v)} style={{ width: 52 }} /></td>
+                        <td style={{ ...tdS, textAlign: "center" }}>
+                          {(() => {
+                            const done = inspDone(p);
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => toggleInsp(p)}
+                                title={done ? `작성완료${p.inspReqAt ? ` · ${p.inspReqAt}` : ""} (다시 누르면 취소)` : "검사신청서를 작성한 뒤 누르세요"}
+                                style={{
+                                  width: 86, height: 26, borderRadius: 6, fontSize: 11.5, fontWeight: 800, cursor: "pointer", padding: 0,
+                                  color: done ? "#07151F" : "#9FB4C7", background: done ? "#35D08C" : "#0B1C2C",
+                                  border: `1px solid ${done ? "#35D08C" : "#315775"}`,
+                                }}
+                              >
+                                {done ? "✔ 작성완료" : "확인"}
+                              </button>
+                            );
+                          })()}
+                        </td>
+                        
+                        <td style={tdS}><PanelTextInput value={p.memo} onCommit={(v) => setField(p, "memo", v)} style={{ width: memoW - 8 }} /></td>
                         <td style={{ ...tdS, textAlign: "center" }}>
                           <button
                             type="button"
@@ -5677,7 +5767,7 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
                               padding: "2px 8px", height: 24, borderRadius: 6, fontSize: 11, fontWeight: 700, cursor: "pointer",
                               color: on ? "#07151F" : c, background: on ? c : "#0B1C2C", border: `1px solid ${on ? c : `${c}66`}`,
                             }}
-                          >{o}</button>
+                          >{g.k === "ship" && o === "완료" ? "준비완료" : o}</button>
                         );
                       })}
                     </div>
@@ -9145,7 +9235,7 @@ const isOutFormComplete =
   Number(qty) <= Number(found?.stock ?? 0) &&
   !!String(worker).trim();
 
-const canSubmitOut = !outSubmitting && isOutFormComplete;
+const canSubmitOut = !outSubmitting && isOutFormComplete && !found?.blocked;
   const modeChipStyle = (active, color) => ({
     flex: 1,
     padding: "9px 12px",
@@ -9500,6 +9590,11 @@ const canSubmitOut = !outSubmitting && isOutFormComplete;
                 )}
               </div>
 
+              {txMode === "out" && found?.blocked && (
+                <div style={{ padding: "10px 12px", borderRadius: 8, background: "#EF535018", border: "1px solid #EF535088", color: "#FF8A80", fontSize: 13, fontWeight: 700, lineHeight: 1.5 }}>
+                  🚫 사용금지 품목입니다. 자재마스터에서 사용금지를 해제하기 전에는 불출할 수 없습니다.
+                </div>
+              )}
               {txMode === "out" && isConsumableFound ? (
                 <>
                   <div style={{ padding: "8px 10px", borderRadius: 8, background: "#FBBF2412", border: "1px solid #FBBF2455", color: "#FDE68A", fontSize: 12, lineHeight: 1.5 }}>
@@ -11379,14 +11474,15 @@ function StockActionShell({ item, title, icon: Icon, color, onClose, children })
 /* ---- 작업 선택 메뉴 ---- */
 function StockActionMenu({ item, onPick, onClose }) {
   const stock = Number(item.stock) || 0;
+  const blocked = !!item.blocked; // 사용금지 품목
   const actions = [
-    { id: "out", label: "불출 입력", desc: "호선·프로젝트로 출고", icon: ArrowUpFromLine, color: "#F5A623", disabled: stock <= 0 },
+    { id: "out", label: "불출 입력", desc: "호선·프로젝트로 출고", icon: ArrowUpFromLine, color: "#F5A623", disabled: stock <= 0 || blocked },
     { id: "return", label: "반납 입력", desc: "자재를 재고로 반납", icon: RotateCcw, color: "#22D3EE", disabled: false },
-    { id: "borrow", label: "차용 입력", desc: "잠시 빌려가기", icon: Repeat, color: "#FB7185", disabled: stock <= 0 },
-    { id: "in", label: "입고 입력", desc: "재고 수량 늘리기", icon: ArrowDownToLine, color: "#35D08C", disabled: false },
+    { id: "borrow", label: "차용 입력", desc: "잠시 빌려가기", icon: Repeat, color: "#FB7185", disabled: stock <= 0 || blocked },
+    { id: "in", label: "입고 입력", desc: "재고 수량 늘리기", icon: ArrowDownToLine, color: "#35D08C", disabled: blocked },
   ];
   return (
-    <StockActionShell item={item} title="어떤 작업을 할까요?" icon={Package} color="#38BDF8" onClose={onClose}>
+    <StockActionShell item={item} title={blocked ? "🚫 사용금지 품목 (입고 · 불출 · 차용 불가)" : "어떤 작업을 할까요?"} icon={Package} color={blocked ? "#EF5350" : "#38BDF8"} onClose={onClose}>
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
         {actions.map((a) => {
           const Icon = a.icon;
@@ -11406,7 +11502,7 @@ function StockActionMenu({ item, onPick, onClose }) {
               <Icon size={26} color={a.color} />
               <span style={{ fontSize: 14.5, fontWeight: 800, color: a.color }}>{a.label}</span>
               <span style={{ fontSize: 10.5, color: "#7F97AC", textAlign: "center", lineHeight: 1.3 }}>
-                {a.disabled ? "재고 없음" : a.desc}
+                {a.disabled ? (blocked ? "사용금지" : "재고 없음") : a.desc}
               </span>
             </button>
           );
@@ -13504,6 +13600,24 @@ const masterPageNumbers = useMemo(() => {
     setEditingSafetyCode(item.code);
     setEditingSafetyValue(String(item.safety ?? 0));
   };
+  const toggleBlocked = async (item) => {
+    const next = !item.blocked;
+    if (next && !window.confirm(
+      `[${item.name}] 을(를) 사용금지로 설정할까요?\n\n해제하기 전까지 입고 · 불출 · 차용을 할 수 없습니다.`
+    )) return;
+    const nextItems = items.map((i) => (i.code === item.code ? { ...i, blocked: next } : i));
+    try {
+      if (supabase) {
+        const { error } = await supabase.from("items").update({ blocked: next }).eq("code", item.code);
+        if (error) throw error;
+      }
+      await saveItems(nextItems);
+      notify(next ? `[${item.name}] 사용금지로 설정했습니다.` : `[${item.name}] 사용금지를 해제했습니다.`, next ? "info" : "ok");
+    } catch (e) {
+      console.error("사용금지 저장 오류:", e);
+      notify("사용금지 저장에 실패했습니다. Supabase items 테이블에 blocked 열이 있는지 확인해주세요.", "err");
+    }
+  };
     const toggleInUse = async (item) => {
     const next = !item.in_use;
     const nextItems = items.map((i) => (i.code === item.code ? { ...i, in_use: next } : i));
@@ -14527,7 +14641,7 @@ const masterPageNumbers = useMemo(() => {
                 const st = statusOf(i);
                 const mType = getMaterialType(i.code);
                 return (
-                <tr key={i.code}>
+                <tr key={i.code} style={i.blocked ? { background: "rgba(239,83,80,0.10)" } : undefined}>
                   <td style={{ textAlign: "center" }}>
                     <input type="checkbox" checked={selectedQrCodes.includes(i.code)} onChange={() => toggleQrSelection(i.code)} />
                   </td>
@@ -14629,6 +14743,13 @@ const masterPageNumbers = useMemo(() => {
                  <IdleBadge info={getIdleInfo(lastActivityMap, i.code)} />
                  </div>
                   {i.spec && <div style={{ fontSize: 11.5, color: "#7F97AC", fontFamily: "IBM Plex Mono" }}>{i.spec}</div>}
+                  <label
+                    title="체크하면 입고 · 불출 · 차용이 막힙니다 (해제하면 다시 사용 가능)"
+                    style={{ display: "inline-flex", alignItems: "center", gap: 5, marginTop: 3, cursor: "pointer", fontSize: 11.5, fontWeight: 700, color: i.blocked ? "#FF6B6B" : "#5E86A3" }}
+                  >
+                    <input type="checkbox" checked={!!i.blocked} onChange={() => toggleBlocked(i)} />
+                    🚫 사용금지
+                  </label>
                  </td>                  
                   <td style={{ color: "#9FB4C7", fontSize: 12.5 }}>
                     {editingCategoryCode === i.code ? (
@@ -17122,6 +17243,7 @@ keyCode = String(keyCode)
             {selectedItem && (
               <div style={{ fontSize: 11.5, color: "#64748b" }}>
                 규격: {selectedItem.spec || "-"} | 업체: {selectedItem.manufacturer || "-"} | 위치: {selectedItem.location || "-"}
+                {selectedItem.blocked && <b style={{ color: "#EF5350", marginLeft: 8 }}>🚫 사용금지 품목 — 입고할 수 없습니다</b>}
               </div>
             )}
 

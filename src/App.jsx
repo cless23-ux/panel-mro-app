@@ -5485,7 +5485,7 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
             </select>
             <span style={{ color: "#7F97AC", fontSize: 12 }}>공정을</span>
             <select value={bulkStatus} onChange={(e) => setBulkStatus(e.target.value)} style={selStyle}>
-              {PANEL_SHIP_OPTIONS.map((o) => <option key={o} value={o}>{o}</option>)}
+              {["미착수", "진행", "완료", "출고완료", "지연", "문제"].map((o) => <option key={o} value={o}>{o}</option>)}
             </select>
             <Btn onClick={applyBulk} style={btnSm}>적용</Btn>
             <span style={{ width: 1, height: 18, background: "#3B82F666" }} />
@@ -6814,7 +6814,7 @@ const filteredTotalText = useMemo(() => {
     });
     setProgForm(null);
     if (openPanels) setPanelModalId(id);
-    chooseFolder(String(f.project || "").trim() || "__all");
+    chooseFolder(String(f.project || "").trim() || PROG_NONE);
   };
 
   // 공정별 판넬 묶음 + 판넬이 있으면 공정률/상태를 판넬에서 자동 계산
@@ -13600,6 +13600,15 @@ const masterPageNumbers = useMemo(() => {
     setEditingSafetyCode(item.code);
     setEditingSafetyValue(String(item.safety ?? 0));
   };
+  /* 오른쪽 클릭 메뉴 (사용금지 설정/해제) */
+  const [rowMenu, setRowMenu] = useState(null); // { code, x, y }
+  useEffect(() => {
+    if (!rowMenu) return undefined;
+    const onKey = (e) => { if (e.key === "Escape") setRowMenu(null); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [rowMenu]);
+
   const toggleBlocked = async (item) => {
     const next = !item.blocked;
     if (next && !window.confirm(
@@ -14641,7 +14650,15 @@ const masterPageNumbers = useMemo(() => {
                 const st = statusOf(i);
                 const mType = getMaterialType(i.code);
                 return (
-                <tr key={i.code} style={i.blocked ? { background: "rgba(239,83,80,0.10)" } : undefined}>
+                <tr
+                  key={i.code}
+                  style={i.blocked ? { background: "rgba(239,83,80,0.10)" } : undefined}
+                  onContextMenu={(e) => {
+                    if (e.target.closest("input, textarea")) return; // 입력칸에서는 원래 메뉴
+                    e.preventDefault();
+                    setRowMenu({ code: i.code, x: e.clientX, y: e.clientY });
+                  }}
+                >
                   <td style={{ textAlign: "center" }}>
                     <input type="checkbox" checked={selectedQrCodes.includes(i.code)} onChange={() => toggleQrSelection(i.code)} />
                   </td>
@@ -14743,13 +14760,9 @@ const masterPageNumbers = useMemo(() => {
                  <IdleBadge info={getIdleInfo(lastActivityMap, i.code)} />
                  </div>
                   {i.spec && <div style={{ fontSize: 11.5, color: "#7F97AC", fontFamily: "IBM Plex Mono" }}>{i.spec}</div>}
-                  <label
-                    title="체크하면 입고 · 불출 · 차용이 막힙니다 (해제하면 다시 사용 가능)"
-                    style={{ display: "inline-flex", alignItems: "center", gap: 5, marginTop: 3, cursor: "pointer", fontSize: 11.5, fontWeight: 700, color: i.blocked ? "#FF6B6B" : "#5E86A3" }}
-                  >
-                    <input type="checkbox" checked={!!i.blocked} onChange={() => toggleBlocked(i)} />
-                    🚫 사용금지
-                  </label>
+                  {i.blocked && (
+                    <div style={{ marginTop: 3, fontSize: 11.5, fontWeight: 700, color: "#FF6B6B" }}>🚫 사용금지</div>
+                  )}
                  </td>                  
                   <td style={{ color: "#9FB4C7", fontSize: 12.5 }}>
                     {editingCategoryCode === i.code ? (
@@ -15592,6 +15605,43 @@ const masterPageNumbers = useMemo(() => {
           </div>
         </div>
       )}
+      {rowMenu && (() => {
+        const it = items.find((x) => x.code === rowMenu.code);
+        if (!it) return null;
+        return (
+          <>
+            <div
+              onMouseDown={() => setRowMenu(null)}
+              onContextMenu={(e) => { e.preventDefault(); setRowMenu(null); }}
+              style={{ position: "fixed", inset: 0, zIndex: 2600 }}
+            />
+            <div
+              style={{
+                position: "fixed", zIndex: 2700, minWidth: 220, padding: "4px 0", borderRadius: 10,
+                left: Math.max(8, Math.min(rowMenu.x, window.innerWidth - 240)),
+                top: Math.max(8, Math.min(rowMenu.y, window.innerHeight - 120)),
+                background: "#0F2233", border: "1px solid #38BDF888", boxShadow: "0 14px 36px rgba(0,0,0,0.55)",
+                fontFamily: "Pretendard, 'Noto Sans KR', 'Malgun Gothic', sans-serif",
+              }}
+            >
+              <div style={{ padding: "7px 14px 8px", fontSize: 12, fontWeight: 800, color: "#7DD3FC", borderBottom: "1px solid #1F3B54", maxWidth: 280, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {it.name}
+              </div>
+              <button
+                type="button"
+                onClick={() => { setRowMenu(null); toggleBlocked(it); }}
+                style={{
+                  display: "block", width: "100%", textAlign: "left", padding: "10px 14px", background: "none", border: "none",
+                  cursor: "pointer", fontSize: 13, fontWeight: 700, whiteSpace: "nowrap",
+                  color: it.blocked ? "#35D08C" : "#FF8A80",
+                }}
+              >
+                {it.blocked ? "✅ 사용금지 해제" : "🚫 사용금지 설정"}
+              </button>
+            </div>
+          </>
+        );
+      })()}
       {qrModalItem && window.innerWidth > 768 && (
         <div className="app-modal-overlay" style={{
           position: "fixed", top: 0, left: 0, right: 0, bottom: 0, background: "rgba(0,0,0,0.75)",
@@ -18227,7 +18277,12 @@ function ShipIssueAdminView({
       const data = await loadRef.current(); // 휴지통으로 간 7일 경과 기록 포함, 원복건 제외
       setRows(Array.isArray(data) ? data : []);
       if (supabase) {
-        const { data: adm, error } = await supabase.from("ship_issue_admin").select("key, value");
+        const { data: adm, error } = await supabase
+  .from("ship_issue_admin")
+  .select("key, value")
+  .not("key", "like", "pnl:%")
+  .not("key", "like", "prog:%")
+  .not("key", "like", "progfolder:%");
         if (error) {
           console.warn("ship_issue_admin 조회 실패:", error);
         } else {

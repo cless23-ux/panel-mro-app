@@ -7528,25 +7528,67 @@ const filteredTotalText = useMemo(() => {
                   border: "1px solid #18354D", borderRadius: 9,
                 }}
               >
-                <div style={{ position: "absolute", inset: 0, overflowY: "auto" }}>
-                  <div style={{ height: Math.max(filteredConsumption.length * 34 + 40, 200) }}>
-                    <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={filteredConsumption} layout="vertical" margin={{ top: 8, right: 22, left: 2, bottom: 8 }}>
-                        <CartesianGrid stroke="#17293B" horizontal={false} />
-                        <XAxis type="number" tick={{ fill: "#718CA2", fontSize: 10 }} axisLine={{ stroke: "#1F3B54" }} tickLine={false} />
-                                                <YAxis type="category" dataKey="name" width={170} interval={0} tick={{ fill: "#B7C8D6", fontSize: 10.5 }} axisLine={false} tickLine={false} />
-                        <Tooltip
-                          cursor={{ fill: "#38BDF80D" }}
-                          contentStyle={{ background: "#0F2233", border: "1px solid #315775", borderRadius: 8, fontSize: 11, boxShadow: "0 8px 24px rgba(0,0,0,.28)" }}
-                          labelStyle={{ color: "#E7EEF5", fontWeight: 700 }}
-                          formatter={(val, name, props) => [`${val} ${props.payload.unit}`, name]}
-                        />
-                        <Legend verticalAlign="top" height={24} iconSize={9} wrapperStyle={{ fontSize: 11, color: "#9FB4C7" }} />
-                        <Bar dataKey="plan" name="정발주" stackId="use" fill="#F5A623" barSize={16} />
-                        <Bar dataKey="extra" name="추가건" stackId="use" fill="#38BDF8" radius={[0, 5, 5, 0]} barSize={16} />
-                      </BarChart>
-                    </ResponsiveContainer>
-                  </div>
+                <div style={{ position: "absolute", inset: 0, overflow: "auto" }}>
+                  {(() => {
+                    const cols = "minmax(200px, 1.5fr) 70px 70px 96px minmax(220px, 2.5fr)";
+                    const maxQty = Math.max(...filteredConsumption.map((m) => m.qty), 1);
+                    const th = { fontSize: 11, fontWeight: 700, color: "#7F97AC" };
+                    const num = { textAlign: "right", fontFamily: "IBM Plex Mono", fontSize: 12.5, fontWeight: 700 };
+                    return (
+                      <div style={{ minWidth: 720 }}>
+                        <div
+                          style={{
+                            position: "sticky", top: 0, zIndex: 2, display: "grid", gridTemplateColumns: cols,
+                            gap: 10, alignItems: "center", padding: "8px 12px",
+                            background: "#0B1C2C", borderBottom: "1px solid #1F3B54",
+                          }}
+                        >
+                          <span style={th}>자재 ({filteredConsumption.length}종)</span>
+                          <span style={{ ...th, textAlign: "right", color: "#F5A623" }}>정발</span>
+                          <span style={{ ...th, textAlign: "right", color: "#38BDF8" }}>추가</span>
+                          <span style={{ ...th, textAlign: "right", color: "#E7EEF5" }}>합계</span>
+                          <span style={{ ...th, display: "flex", gap: 14 }}>
+                            <span style={{ color: "#F5A623" }}>■ 정발주</span>
+                            <span style={{ color: "#38BDF8" }}>■ 추가건</span>
+                          </span>
+                        </div>
+
+                        {filteredConsumption.map((m) => (
+                          <div
+                            key={m.code || m.name}
+                            style={{
+                              display: "grid", gridTemplateColumns: cols, gap: 10, alignItems: "center",
+                              padding: "6px 12px", borderBottom: "1px solid #14283A",
+                            }}
+                          >
+                            <div style={{ minWidth: 0 }}>
+                              <div
+                                title={m.name}
+                                style={{ fontSize: 12.5, fontWeight: 600, color: "#E7EEF5", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                              >
+                                {m.name}
+                              </div>
+                              <div style={{ fontSize: 10, color: "#5E86A3", fontFamily: "IBM Plex Mono", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                {m.code}
+                              </div>
+                            </div>
+                            <span style={{ ...num, color: m.plan > 0 ? "#F5A623" : "#3E5975" }}>{m.plan > 0 ? m.plan.toLocaleString() : "-"}</span>
+                            <span style={{ ...num, color: m.extra > 0 ? "#38BDF8" : "#3E5975" }}>{m.extra > 0 ? m.extra.toLocaleString() : "-"}</span>
+                            <span style={{ ...num, color: "#E7EEF5" }}>
+                              {m.qty.toLocaleString()} <span style={{ fontSize: 10, fontWeight: 500, color: "#7F97AC" }}>{m.unit}</span>
+                            </span>
+                            <div
+                              title={`정발주 ${m.plan} / 추가건 ${m.extra} (${m.unit})`}
+                              style={{ height: 14, borderRadius: 4, background: "#12293D", overflow: "hidden", display: "flex" }}
+                            >
+                              <div style={{ width: `${(m.plan / maxQty) * 100}%`, background: "#F5A623" }} />
+                              <div style={{ width: `${(m.extra / maxQty) * 100}%`, background: "#38BDF8" }} />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
             </>

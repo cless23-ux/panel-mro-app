@@ -4841,7 +4841,7 @@ async function fetchProgByPrefix(prefix) {
 }
 
 // 입력칸: 글자를 다 쓰고 나갈 때(또는 Enter) 한 번만 저장
-function PanelTextInput({ value, onCommit, placeholder, style }) {
+function PanelTextInput({ value, onCommit, placeholder, style, readOnly }) {
   const [draft, setDraft] = useState(value || "");
   const editingRef = useRef(false);
   useEffect(() => { if (!editingRef.current) setDraft(value || ""); }, [value]);
@@ -4853,6 +4853,7 @@ function PanelTextInput({ value, onCommit, placeholder, style }) {
   return (
     <input
       value={draft}
+      readOnly={readOnly}
       placeholder={placeholder}
       onFocus={() => { editingRef.current = true; }}
       onChange={(e) => setDraft(e.target.value)}
@@ -4966,7 +4967,7 @@ function gaugeSegStyle(v) {
   return { ...base, background: "#0B1C2C", color: "#4E6B82", border: "1px solid #1F3B54" };
 }
 
-function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = false }) {
+function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = false, readOnly = false }) {
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("all");
   const [selected, setSelected] = useState([]);
@@ -5103,6 +5104,7 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
   // 검사신청: 버튼을 누르면 작성완료 (예전에 글자로 적어 둔 값은 작성완료로 인정)
   const inspDone = (p) => (p.inspReq !== undefined && p.inspReq !== null ? !!p.inspReq : !!String(p.owner || "").trim());
   const toggleInsp = (p) => {
+    if (readOnly) return;
     const next = !inspDone(p);
     onSave([{ ...p, inspReq: next, inspReqAt: next ? nowStr() : "", owner: "" }]);
   };
@@ -5115,6 +5117,7 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
 
   // 게이지 칸 클릭
     const onGaugeClick = (p, idx, e) => {
+    if (readOnly) return;
     const st = p.st || {};
     const next = gaugeClick(st, idx);
 
@@ -5137,6 +5140,7 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
   };
 
   const openPicker = (e, p, stageKey) => {
+    if (readOnly) return;
     e.preventDefault();
     e.stopPropagation();
     const r = e.currentTarget.getBoundingClientRect();
@@ -5428,17 +5432,24 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
             <span style={{ color: "#5E86A3" }}>ⓘ</span>
           </span>
 
-          <input
-            value={quickName}
-            onChange={(e) => setQuickName(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addOne(); } }}
-            placeholder="판넬명 입력 후 Enter"
-            style={{ background: "#0B1C2C", border: "1px solid #315775", color: "#E7EEF5", padding: "0 10px", borderRadius: 7, fontSize: 12, outline: "none", width: 170, height: 28, marginLeft: "auto" }}
-          />
-          <Btn onClick={addOne} style={btnSm}><Plus size={13} />추가</Btn>
-          <Btn variant="subtle" onClick={() => setPasteOpen((v) => !v)} style={btnSm}>📋 붙여넣기</Btn>
-          <input ref={fileRef} type="file" accept=".xlsx,.xls" style={{ display: "none" }} onChange={importExcel} />
-          <Btn variant="subtle" onClick={() => fileRef.current && fileRef.current.click()} style={btnSm}><Upload size={13} />불러오기</Btn>
+
+          {!readOnly ? (
+            <>
+              <input
+                value={quickName}
+                onChange={(e) => setQuickName(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addOne(); } }}
+                placeholder="판넬명 입력 후 Enter"
+                style={{ background: "#0B1C2C", border: "1px solid #315775", color: "#E7EEF5", padding: "0 10px", borderRadius: 7, fontSize: 12, outline: "none", width: 170, height: 28, marginLeft: "auto" }}
+              />
+              <Btn onClick={addOne} style={btnSm}><Plus size={13} />추가</Btn>
+              <Btn variant="subtle" onClick={() => setPasteOpen((v) => !v)} style={btnSm}>📋 붙여넣기</Btn>
+              <input ref={fileRef} type="file" accept=".xlsx,.xls" style={{ display: "none" }} onChange={importExcel} />
+              <Btn variant="subtle" onClick={() => fileRef.current && fileRef.current.click()} style={btnSm}><Upload size={13} />불러오기</Btn>
+            </>
+          ) : (
+            <span style={{ marginLeft: "auto", fontSize: 11.5, color: "#7DD3FC", fontWeight: 700 }}>👁 읽기전용</span>
+          )}
           <Btn variant="subtle" onClick={exportExcel} disabled={!panels.length} style={btnSm}><Download size={13} />내보내기</Btn>
           <div style={{ position: "relative" }}>
             <Search size={12} color="#5E86A3" style={{ position: "absolute", left: 8, top: "50%", transform: "translateY(-50%)", pointerEvents: "none" }} />
@@ -5474,7 +5485,7 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
         )}
 
         {/* 선택한 판넬 한 번에 변경 */}
-        {selectedPanels.length > 0 && (
+        {!readOnly && selectedPanels.length > 0 && (
           <div style={{
             display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 6, padding: "4px 10px", flexShrink: 0,
             background: "#3B82F61a", border: "1px solid #3B82F666", borderRadius: 9,
@@ -5514,6 +5525,7 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
                       <input
                         type="checkbox"
                         checked={allVisibleChecked}
+                        disabled={readOnly}
                         onChange={(e) => setSelected(e.target.checked ? Array.from(new Set([...selected, ...visible.map((p) => p.id)])) : selected.filter((id) => !visible.some((p) => p.id === id)))}
                       />
                     </th>
@@ -5547,7 +5559,7 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
                     return (
                       <tr key={p.id} style={{ background: sel ? "rgba(59,130,246,0.10)" : undefined }}>
                         <td style={{ ...tdS, textAlign: "center" }}>
-                          <input type="checkbox" checked={sel} onChange={() => setSelected((prev) => (prev.includes(p.id) ? prev.filter((x) => x !== p.id) : [...prev, p.id]))} />
+                          <input type="checkbox" disabled={readOnly} checked={sel} onChange={() => setSelected((prev) => (prev.includes(p.id) ? prev.filter((x) => x !== p.id) : [...prev, p.id]))} />
                         </td>
                         <td style={{ ...tdS, textAlign: "center", color: "#5E86A3", fontFamily: "IBM Plex Mono", fontSize: 11 }}>{idx + 1}</td>
                         <td style={{ ...tdS, textAlign: "center" }}>
@@ -5559,6 +5571,7 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
                                 value={tg}
                                 onChange={(e) => setTag(p, e.target.value)}
                                 title="구분 선택 (선택 안 하면 빈 칸)"
+                                disabled={readOnly}
                                 style={{
                                   width: 64, height: 26, padding: "0 3px", borderRadius: 6, fontSize: 11.5, fontWeight: 800,
                                   cursor: "pointer", outline: "none", textAlign: "center", textAlignLast: "center",
@@ -5574,7 +5587,7 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
                           })()}
                         </td>
                         <td style={tdS}>
-                          <PanelTextInput value={p.name} onCommit={(v) => { if (v) setField(p, "name", v); }} style={{ width: nameW - 8, fontWeight: 700, color: "#38BDF8" }} />
+                          <PanelTextInput readOnly={readOnly} value={p.name} onCommit={(v) => { if (v) setField(p, "name", v); }} style={{ width: nameW - 8, fontWeight: 700, color: "#38BDF8" }} />
                         </td>
                         <td style={tdS}>
                           <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
@@ -5596,7 +5609,7 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
                                   onClick={(e) => onGaugeClick(p, gi, e)}
                                   onContextMenu={(e) => openPicker(e, p, g.k)}
                                   title={`${g.label}: ${v}${noteTxt ? `\n📝 ${noteTxt}` : ""}\n클릭 = 여기까지 완료 / 다시 클릭 = 되돌리기 / 우클릭 = 상태 선택`}
-                                  style={{ ...gaugeSegStyle(v), marginRight: gi === 3 ? 6 : 0 }}
+                                  style={{ ...gaugeSegStyle(v), marginRight: gi === 3 ? 6 : 0, ...(readOnly ? { cursor: "default" } : null) }}
                                 >
                                   {text}
                                 </button>
@@ -5606,7 +5619,7 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
                               type="button"
                               onClick={(e) => openPicker(e, p, null)}
                               title="모든 공정 상태 선택 (지연 · 문제 표시, 전체 완료/초기화)"
-                              style={{ width: 24, height: 24, marginLeft: 4, borderRadius: 6, border: "1px solid #274460", background: "#0B1C2C", color: "#9FB4C7", cursor: "pointer", fontSize: 13, lineHeight: 1, padding: 0, flexShrink: 0 }}
+                              style={{ ...(readOnly ? { display: "none" } : null), width: 24, height: 24, marginLeft: 4, borderRadius: 6, border: "1px solid #274460", background: "#0B1C2C", color: "#9FB4C7", cursor: "pointer", fontSize: 13, lineHeight: 1, padding: 0, flexShrink: 0 }}
                             >⋯</button>
                             {(() => {
                               const issues = PANEL_STAGES.filter((g) => ["문제", "지연"].includes(st[g.k]) && String((p.notes || {})[g.k] || "").trim());
@@ -5636,6 +5649,7 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
                               value={p.shipDate || ""}
                               onChange={(e) => setField(p, "shipDate", e.target.value)}
                               title="출고일 (출고완료를 선택하면 오늘 날짜가 자동으로 들어갑니다)"
+                              disabled={readOnly}
                               style={{
                                 height: 26, width: 118, padding: "0 4px", fontSize: 11.5, borderRadius: 6, outline: "none",
                                 background: "#0B1C2C", border: "1px solid #2DD4BF88", color: "#7EE7D8", colorScheme: "dark",
@@ -5643,7 +5657,7 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
                             />
                           )}
                         </td>
-                        <td style={tdS}><PanelTextInput value={p.rev} onCommit={(v) => setField(p, "rev", v)} style={{ width: 52 }} /></td>
+                        <td style={tdS}><PanelTextInput readOnly={readOnly} value={p.rev} onCommit={(v) => setField(p, "rev", v)} style={{ width: 52 }} /></td>
                         <td style={{ ...tdS, textAlign: "center" }}>
                           {(() => {
                             const done = inspDone(p);
@@ -5664,13 +5678,13 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
                           })()}
                         </td>
                         
-                        <td style={tdS}><PanelTextInput value={p.memo} onCommit={(v) => setField(p, "memo", v)} style={{ width: memoW - 8 }} /></td>
+                        <td style={tdS}><PanelTextInput readOnly={readOnly} value={p.memo} onCommit={(v) => setField(p, "memo", v)} style={{ width: memoW - 8 }} /></td>
                         <td style={{ ...tdS, textAlign: "center" }}>
                           <button
                             type="button"
                             onClick={() => { if (window.confirm(`[${p.name}] 판넬을 삭제할까요?`)) { onDelete([p]); setSelected((prev) => prev.filter((x) => x !== p.id)); } }}
                             title="삭제"
-                            style={{ background: "none", border: "none", color: "#EF5350", cursor: "pointer", padding: 3, display: "flex" }}
+                            style={{ background: "none", border: "none", color: "#EF5350", cursor: "pointer", padding: 3, display: readOnly ? "none" : "flex" }}
                           ><Trash2 size={13} /></button>
                         </td>
                       </tr>
@@ -6872,8 +6886,35 @@ const filteredTotalText = useMemo(() => {
       return Array.isArray(v) ? v : [];
     } catch { return []; }
   });
+  /* ---- 공정률 접근 방식 (읽기전용 / 관리자) ---- */
+  const PROG_ADMIN_CODE = "a1234"; // ← 관리자 비밀번호 (원하는 것으로 바꾸세요)
+  const [progAccess, setProgAccess] = useState("view"); // "view" = 읽기전용 / "admin" = 관리자
+  const progReadOnly = progAccess !== "admin";
+  const [progAdminOk, setProgAdminOk] = useState(() => {
+    try { return sessionStorage.getItem("panel:progAdminOk") === "1"; } catch { return false; }
+  });
+  const [progGate, setProgGate] = useState(null); // { folderId, step: "choose" | "pw", after }
+  const [progGatePw, setProgGatePw] = useState("");
+  const [progGateErr, setProgGateErr] = useState("");
+  const openFolderGate = (folderId) => { setProgGate({ folderId, step: "choose" }); setProgGatePw(""); setProgGateErr(""); };
+  const askAdminPw = (after, folderId = null) => { setProgGate({ folderId, step: "pw", after }); setProgGatePw(""); setProgGateErr(""); };
+  const requireAdmin = (after) => { if (progAdminOk) after(); else askAdminPw(after); };
+  const enterFolderAs = (folderId, access) => {
+    const go = () => { setProgAccess(access); chooseFolder(folderId); setProgGate(null); };
+    if (access === "admin" && !progAdminOk) askAdminPw(go, folderId); else go();
+  };
+  const submitGatePw = () => {
+    if (progGatePw !== PROG_ADMIN_CODE) { setProgGateErr("비밀번호가 올바르지 않습니다."); return; }
+    setProgAdminOk(true);
+    try { sessionStorage.setItem("panel:progAdminOk", "1"); } catch {}
+    const after = progGate && progGate.after;
+    setProgGate(null);
+    if (after) after();
+  };
+
   const chooseFolder = (id) => {
     setProgFolder(!id || id === "__all" ? "" : id);
+    if (!id || id === "__all") setProgAccess("view");
     setProgShipFilter("");
   };
   const folderOf = (r) => String(r.project || "").trim() || PROG_NONE;
@@ -7711,7 +7752,7 @@ const filteredTotalText = useMemo(() => {
               📊 공정률 관리
               <span style={{ color: "#5E86A3", fontSize: 10.5, fontWeight: 500 }}>폴더를 열면 공정률이 보입니다 · 모든 기기 공유</span>
             </div>
-            <Btn onClick={addProgFolder} style={{ padding: "6px 12px", fontSize: 12 }}>
+            <Btn onClick={() => requireAdmin(addProgFolder)} style={{ padding: "6px 12px", fontSize: 12 }}>
               <Plus size={14} />새 폴더
             </Btn>
           </div>
@@ -7727,7 +7768,7 @@ const filteredTotalText = useMemo(() => {
                 {progFolders.map((f) => (
                   <div
                     key={f.id}
-                    onClick={() => chooseFolder(f.id)}
+                    onClick={() => openFolderGate(f.id)}
                     title={`${f.label} · 오른쪽 클릭: 이름 수정 / 삭제`}
                     onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setFolderMenu({ id: f.id, x: e.clientX, y: e.clientY }); }}
                     style={{
@@ -7783,7 +7824,7 @@ const filteredTotalText = useMemo(() => {
                   style={{ background: "#0F2233", border: "1px solid #315775", color: "#E7EEF5", padding: "5px 10px 5px 25px", borderRadius: 7, fontSize: 12, outline: "none", width: 200 }}
                 />
               </div>
-              <Btn onClick={() => setProgForm({ ...PROG_BLANK, project: progFolder !== "__all" && progFolder !== PROG_NONE ? progFolder : "", ship: progShipFilter || "" })} style={{ padding: "6px 12px", fontSize: 12 }}>
+              <Btn disabled={progReadOnly} onClick={() => setProgForm({ ...PROG_BLANK, project: progFolder !== "__all" && progFolder !== PROG_NONE ? progFolder : "", ship: progShipFilter || "" })} style={{ padding: "6px 12px", fontSize: 12 }}>
                 <Plus size={14} />공정 추가
               </Btn>
             </div>
@@ -7803,6 +7844,20 @@ const filteredTotalText = useMemo(() => {
                 ← 폴더
               </button>
               <span style={{ fontSize: 15, fontWeight: 800, color: "#7DD3FC" }}>📂 {folderLabel(progFolder)}</span>
+              {progReadOnly ? (
+                <button
+                  type="button"
+                  onClick={() => requireAdmin(() => setProgAccess("admin"))}
+                  title="비밀번호를 입력하면 관리자로 전환됩니다"
+                  style={{ padding: "3px 10px", borderRadius: 999, fontSize: 11.5, fontWeight: 700, cursor: "pointer", border: "1px solid #38BDF888", background: "#38BDF814", color: "#7DD3FC" }}
+                >
+                  👁 읽기전용 · 관리자로 전환
+                </button>
+              ) : (
+                <span style={{ padding: "3px 10px", borderRadius: 999, fontSize: 11.5, fontWeight: 700, border: "1px solid #F5A62388", background: "#F5A62314", color: "#F5A623" }}>
+                  🔑 관리자
+                </span>
+              )}
             </div>
 
             {progFolderShips.length > 1 && (
@@ -7984,6 +8039,7 @@ const filteredTotalText = useMemo(() => {
                                 if (raw) saveProgRow({ ...raw, project: e.target.value });
                               }}
                               title="폴더(프로젝트) 이동"
+                              disabled={progReadOnly}
                               style={{
                                 background: "#0B1C2C", color: "#C9DAE8", border: "1px solid #274460", borderRadius: 6,
                                 padding: "3px 6px", fontSize: 11.5, outline: "none", cursor: "pointer", maxWidth: 130,
@@ -8000,7 +8056,7 @@ const filteredTotalText = useMemo(() => {
                             {r.memo && (
                               <div title={r.memo} style={{ fontSize: 10.5, color: "#7F97AC", maxWidth: 220, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.memo}</div>
                             )}
-                            {!r.hasPanels && (
+                            {!r.hasPanels && !progReadOnly && (
                               <button
                                 type="button"
                                 onClick={() => setPanelModalId(r.id)}
@@ -8025,6 +8081,7 @@ const filteredTotalText = useMemo(() => {
                                 value={r.status === "보류" ? "hold" : "auto"}
                                 onChange={(e) => setProgHold(r, e.target.value === "hold")}
                                 title="상태는 판넬 진행에 따라 자동 계산됩니다. 일시 중단은 '보류'"
+                                disabled={progReadOnly}
                                 style={{
                                   background: `${sc}1f`, color: sc, border: `1px solid ${sc}66`, borderRadius: 7,
                                   padding: "3px 6px", fontSize: 11.5, fontWeight: 700, outline: "none", cursor: "pointer",
@@ -8037,6 +8094,7 @@ const filteredTotalText = useMemo(() => {
                               <select
                                 value={r.status}
                                 onChange={(e) => changeProgStatus(r, e.target.value)}
+                                disabled={progReadOnly}
                                 style={{
                                   background: `${sc}1f`, color: sc, border: `1px solid ${sc}66`, borderRadius: 7,
                                   padding: "3px 6px", fontSize: 11.5, fontWeight: 700, outline: "none", cursor: "pointer",
@@ -8061,7 +8119,7 @@ const filteredTotalText = useMemo(() => {
                                 <button
                                   type="button"
                                   onClick={() => commitProgPercent(r, pct - 5)}
-                                  title="5% 줄이기"
+                                  title="5% 줄이기" disabled={progReadOnly}
                                   style={{ width: 22, height: 22, borderRadius: 6, border: "1px solid #274460", background: "#0B1C2C", color: "#9FB4C7", cursor: "pointer", fontSize: 14, lineHeight: 1, padding: 0 }}
                                 >－</button>
                                 <div style={{ flex: 1, minWidth: 80, height: 10, borderRadius: 5, background: "#12293D", overflow: "hidden" }}>
@@ -8070,7 +8128,7 @@ const filteredTotalText = useMemo(() => {
                                 <button
                                   type="button"
                                   onClick={() => commitProgPercent(r, pct + 5)}
-                                  title="5% 올리기"
+                                  title="5% 올리기" disabled={progReadOnly}
                                   style={{ width: 22, height: 22, borderRadius: 6, border: "1px solid #274460", background: "#0B1C2C", color: "#9FB4C7", cursor: "pointer", fontSize: 14, lineHeight: 1, padding: 0 }}
                                 >＋</button>
                                 <span style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
@@ -8078,6 +8136,7 @@ const filteredTotalText = useMemo(() => {
                                     type="number" min="0" max="100"
                                     value={draft}
                                     onChange={(e) => setProgDrafts((p) => ({ ...p, [r.id]: e.target.value }))}
+                                    disabled={progReadOnly}
                                     onBlur={(e) => commitProgPercent(r, e.target.value)}
                                     onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
                                     style={{
@@ -8090,7 +8149,7 @@ const filteredTotalText = useMemo(() => {
                               </div>
                             )}
                           </td>
-                          <td style={{ textAlign: "center" }} onClick={(e) => e.stopPropagation()}>
+                          <td style={{ textAlign: "center", ...(progReadOnly ? { visibility: "hidden" } : null) }} onClick={(e) => e.stopPropagation()}>
                             <button
                               type="button"
                               onClick={() => openProgEdit(r)}
@@ -8196,6 +8255,7 @@ const filteredTotalText = useMemo(() => {
       {panelModalRow && (
         <ProgressPanelsModal
           row={panelModalRow}
+          readOnly={progReadOnly}
           panels={panelsByRow[panelModalRow.id] || []}
           onSave={savePanels}
           onDelete={deletePanels}
@@ -8327,6 +8387,61 @@ const filteredTotalText = useMemo(() => {
           </div>
         </div>
       )}
+      {progGate && (
+        <div
+          onClick={() => setProgGate(null)}
+          className="app-modal-overlay"
+          style={{ position: "fixed", inset: 0, background: "rgba(6,14,22,0.78)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 2800, padding: 16 }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{ width: "100%", maxWidth: 360, background: "#0F2233", border: "1px solid #38BDF866", borderRadius: 14, padding: 20 }}
+          >
+            {progGate.step === "choose" ? (
+              <>
+                <div style={{ fontSize: 15, fontWeight: 800, color: "#7DD3FC", marginBottom: 4, wordBreak: "break-word" }}>📂 {folderLabel(progGate.folderId)}</div>
+                <div style={{ fontSize: 12, color: "#7F97AC", marginBottom: 14 }}>어떤 방식으로 들어갈까요?</div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  <button
+                    type="button"
+                    onClick={() => enterFolderAs(progGate.folderId, "view")}
+                    style={{ textAlign: "left", padding: "12px 14px", borderRadius: 10, cursor: "pointer", border: "1px solid #38BDF888", background: "#38BDF814", color: "#7DD3FC" }}
+                  >
+                    <div style={{ fontSize: 14, fontWeight: 800 }}>👁 읽기전용</div>
+                    <div style={{ fontSize: 11.5, color: "#7F97AC", marginTop: 3 }}>보기만 가능합니다 (수정 · 삭제 불가)</div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => enterFolderAs(progGate.folderId, "admin")}
+                    style={{ textAlign: "left", padding: "12px 14px", borderRadius: 10, cursor: "pointer", border: "1px solid #F5A62388", background: "#F5A62314", color: "#F5A623" }}
+                  >
+                    <div style={{ fontSize: 14, fontWeight: 800 }}>🔑 관리자용</div>
+                    <div style={{ fontSize: 11.5, color: "#7F97AC", marginTop: 3 }}>비밀번호 입력 후 수정 · 관리</div>
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div style={{ fontSize: 15, fontWeight: 800, color: "#F5A623", marginBottom: 12 }}>🔑 관리자 비밀번호</div>
+                <input
+                  type="password"
+                  autoFocus
+                  value={progGatePw}
+                  onChange={(e) => { setProgGatePw(e.target.value); setProgGateErr(""); }}
+                  onKeyDown={(e) => { if (e.key === "Enter") submitGatePw(); }}
+                  placeholder="비밀번호 입력"
+                  style={{ ...inputStyle, textAlign: "center" }}
+                />
+                {progGateErr && <div style={{ color: "#EF5350", fontSize: 12, marginTop: 8 }}>{progGateErr}</div>}
+                <div style={{ display: "flex", gap: 8, marginTop: 14 }}>
+                  <Btn variant="ghost" style={{ flex: 1 }} onClick={() => setProgGate(null)}>취소</Btn>
+                  <Btn style={{ flex: 2 }} onClick={submitGatePw}>확인</Btn>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
       {folderMenu && (() => {
         const f = progFolders.find((x) => x.id === folderMenu.id);
         if (!f) return null;
@@ -8355,14 +8470,14 @@ const filteredTotalText = useMemo(() => {
               <div style={{ padding: "7px 14px 8px", fontSize: 12, fontWeight: 800, color: "#7DD3FC", borderBottom: "1px solid #1F3B54" }}>
                 📁 {f.label}
               </div>
-              <button type="button" style={menuBtn(true, "#E7EEF5")} onClick={() => { setFolderMenu(null); chooseFolder(f.id); }}>
+              <button type="button" style={menuBtn(true, "#E7EEF5")} onClick={() => { setFolderMenu(null); openFolderGate(f.id); }}>
                 📂 열기
               </button>
               <button
                 type="button"
                 disabled={isNone}
                 style={menuBtn(!isNone, "#E7EEF5")}
-                onClick={() => { if (isNone) return; setFolderMenu(null); renameProgFolder(f); }}
+                onClick={() => { if (isNone) return; setFolderMenu(null); requireAdmin(() => renameProgFolder(f)); }}
               >
                 ✏️ 이름 수정
               </button>
@@ -8370,7 +8485,7 @@ const filteredTotalText = useMemo(() => {
                 type="button"
                 disabled={!canDelete}
                 style={menuBtn(canDelete, "#FF8A80")}
-                onClick={() => { if (!canDelete) return; setFolderMenu(null); deleteProgFolder(f); }}
+                oonClick={() => { if (!canDelete) return; setFolderMenu(null); requireAdmin(() => deleteProgFolder(f)); }}
               >
                 🗑 폴더 삭제
               </button>

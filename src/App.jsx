@@ -2782,7 +2782,7 @@ function AppInner() {
           }
                     .mobile-bottom-nav {
             height: 68px; border-top: 1px solid #16293C; background: #0F2233; display: grid;
-            grid-template-columns: 1fr 1fr 1.28fr 1fr 1fr; z-index: 50;
+            grid-template-columns: 1fr 1fr 1.28fr 1fr 1fr 1fr; z-index: 50;
             align-items: stretch; gap: 0;
             position: fixed; left: 0; right: 0; bottom: 0; width: 100%;
             padding-bottom: env(safe-area-inset-bottom, 0px);
@@ -4370,14 +4370,14 @@ function AppInner() {
 
       {/* 모바일 하단 탭 */}
           <nav className="mobile-bottom-nav">
-        {["stock", "in", "out", "borrow", "shipIssue"].map((id) => {
+        {["stock", "in", "out", "borrow", "shipIssue", "progress"].map((id) => {
           const n = NAV.find((item) => item.id === id);
           if (!n) return null;
           const active = tab === n.id;
           const Icon = n.icon;
           const neon = TAB_NEON[n.id] || "#7F97AC";
           const isOut = n.id === "out";
-          const mobileLabel = n.id === "rawInbound" ? "원자재입고" : n.id === "shipIssue" ? "호선불출" : n.label;
+          const mobileLabel = n.id === "rawInbound" ? "원자재입고" : n.id === "shipIssue" ? "호선불출" : n.id === "progress" ? "공정률" : n.label;
 
           return (
             <button
@@ -5818,6 +5818,264 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
   );
 }
 
+/* ---------------- 공정률: 모바일용 판넬 화면 (카드형) ---------------- */
+const MOBILE_STAGE_SHORT = { mat: "자재", arr: "어렌지", wire: "결선", tb: "TB", insp: "검사", fin: "마감", ship: "출고" };
+
+function mobileCellStyle(v) {
+  const base = { height: 42, borderRadius: 7, padding: 0, cursor: "pointer", fontSize: 11, fontWeight: 800, lineHeight: 1.1, position: "relative", minWidth: 0, overflow: "hidden", whiteSpace: "nowrap" };
+  if (v === "완료") return { ...base, background: "#35D08C", color: "#07151F", border: "1px solid #35D08C" };
+  if (v === "출고완료") return { ...base, background: "#2DD4BF", color: "#07151F", border: "1px solid #2DD4BF" };
+  if (v === "진행") return { ...base, color: "#7DD3FC", border: "1px solid #38BDF8", background: "repeating-linear-gradient(45deg, #38BDF840 0 6px, #38BDF81c 6px 12px)" };
+  if (v === "지연") return { ...base, background: "#F5A623", color: "#241500", border: "1px solid #F5A623" };
+  if (v === "문제") return { ...base, background: "#EF5350", color: "#FFFFFF", border: "1px solid #EF5350" };
+  return { ...base, background: "#0B1C2C", color: "#4E6B82", border: "1px solid #1F3B54" };
+}
+
+function MobilePanelsSheet({ row, panels, onSave, onDelete, onClose, readOnly }) {
+  useModalBackClose(onClose);
+  const [filter, setFilter] = useState("all");
+  const [search, setSearch] = useState("");
+  const [newName, setNewName] = useState("");
+  const [pick, setPick] = useState(null); // { panelId, idx }
+
+  const roll = useMemo(() => rollupPanels(row, panels), [row, panels]);
+  const cnt = roll.count;
+  const todayStr = () => nowStr().slice(0, 10);
+  const shipPatch = (p, st) => (st.ship === "출고완료" ? { shipDate: p.shipDate || todayStr() } : { shipDate: "" });
+  const applySt = (p, st) => onSave([{ ...p, st, ...shipPatch(p, st) }]);
+  const inspDone = (p) => (p.inspReq !== undefined && p.inspReq !== null ? !!p.inspReq : !!String(p.owner || "").trim());
+
+  const visible = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return panels.filter((p) => {
+      if (q && !`${p.name} ${p.memo} ${p.rev}`.toLowerCase().includes(q)) return false;
+      if (filter === "all") return true;
+      const s = panelState(p);
+      if (filter === "issue") return s === "지연" || s === "문제";
+      return s === filter;
+    });
+  }, [panels, search, filter]);
+
+  const pickPanel = pick ? panels.find((p) => p.id === pick.panelId) : null;
+
+  const addPanel = () => {
+    const name = newName.trim();
+    if (!name) return;
+    if (panels.some((p) => String(p.name).trim().toLowerCase() === name.toLowerCase())) {
+      alert("이미 같은 이름의 판넬이 있습니다.");
+      return;
+    }
+    const order = panels.reduce((m, p) => Math.max(m, Number(p.order) || 0), 0) + 1;
+    onSave([makePanel(row.id, name, order)]);
+    setNewName("");
+  };
+
+  const filters = [
+    { id: "all", l: `전체 ${cnt.total}`, c: "#9FB4C7" },
+    { id: "진행", l: `진행 ${cnt.prog}`, c: stateColorOf("진행") },
+    { id: "완료", l: `완료 ${cnt.done}`, c: stateColorOf("완료") },
+    { id: "출고완료", l: `출고 ${cnt.shipped}`, c: stateColorOf("출고완료") },
+    { id: "issue", l: `지연·문제 ${cnt.delay + cnt.problem}`, c: "#EF5350" },
+  ];
+  const chipStyle = { flexShrink: 0, padding: "6px 12px", borderRadius: 8, fontSize: 12.5, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap" };
+
+  return (
+    <div style={{ position: "fixed", inset: 0, zIndex: 330, background: "var(--bg-page)", display: "flex", flexDirection: "column" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 12px", borderBottom: "1px solid #1F3B54", background: "#0F2233", flexShrink: 0 }}>
+        <button type="button" onClick={onClose} aria-label="닫기" style={{ width: 38, height: 38, borderRadius: 9, border: "1px solid #315775", background: "#122B40", color: "#8FCBE8", fontSize: 18, cursor: "pointer", flexShrink: 0 }}>←</button>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontSize: 14.5, fontWeight: 800, color: "#7DD3FC", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+            🧩 {row.ship || "-"}{row.project ? ` / ${row.project}` : ""}
+          </div>
+          <div style={{ fontSize: 10.5, color: "#7F97AC" }}>{row.vendor || ""}{row.due ? ` · 납기 ${row.due}` : ""}</div>
+        </div>
+        <div style={{ textAlign: "right", flexShrink: 0 }}>
+          <b style={{ fontSize: 18, color: "#F5A623", fontFamily: "IBM Plex Mono" }}>{roll.percent}%</b>
+          <div style={{ fontSize: 10, color: "#7F97AC" }}>{readOnly ? "👁 읽기전용" : "🔑 관리자"}</div>
+        </div>
+      </div>
+
+      <div style={{ flex: 1, overflowY: "auto", padding: "10px 10px 24px", display: "flex", flexDirection: "column", gap: 10 }}>
+        <div style={{ display: "flex", gap: 6, overflowX: "auto", paddingBottom: 2 }}>
+          {filters.map((f) => {
+            const on = filter === f.id;
+            return (
+              <button key={f.id} type="button" onClick={() => setFilter(f.id)}
+                style={{ ...chipStyle, border: `1px solid ${on ? f.c : "#1F3B54"}`, background: on ? `${f.c}22` : "#0B1C2C", color: on ? f.c : "#7F97AC" }}>
+                {f.l}
+              </button>
+            );
+          })}
+        </div>
+
+        <div style={{ position: "relative" }}>
+          <Search size={14} color="#5E86A3" style={{ position: "absolute", left: 11, top: "50%", transform: "translateY(-50%)", pointerEvents: "none" }} />
+          <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="판넬 · 메모 검색"
+            style={{ ...inputStyle, height: 42, paddingLeft: 34, fontSize: 16 }} />
+        </div>
+
+        {!readOnly && (
+          <div style={{ display: "flex", gap: 8 }}>
+            <input value={newName} onChange={(e) => setNewName(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addPanel(); } }}
+              placeholder="새 판넬명 입력" style={{ ...inputStyle, height: 42, fontSize: 16 }} />
+            <Btn onClick={addPanel} style={{ padding: "0 16px", whiteSpace: "nowrap", flexShrink: 0 }}><Plus size={15} />추가</Btn>
+          </div>
+        )}
+
+        {panels.length === 0 ? (
+          <EmptyState icon={ScanLine} text={readOnly ? "등록된 판넬이 없습니다." : "등록된 판넬이 없습니다. 위에서 판넬명을 입력해 추가하세요."} color="#5E86A3" />
+        ) : visible.length === 0 ? (
+          <EmptyState icon={ScanLine} text="조건에 해당하는 판넬이 없습니다." color="#5E86A3" />
+        ) : (
+          visible.map((p, idx) => {
+            const st = p.st || {};
+            const pct = panelPercent(p);
+            const state = panelState(p);
+            const sc = stateColorOf(state);
+            const tg = panelTagOf(p);
+            const tc = TAG_COLOR[tg] || "#9FB4C7";
+            const issues = PANEL_STAGES.filter((g) => ["문제", "지연"].includes(st[g.k]) && String((p.notes || {})[g.k] || "").trim());
+            return (
+              <div key={p.id} style={{ background: "#0B1C2C", border: "1px solid #1F3B54", borderRadius: 12, padding: 10 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <span style={{ fontSize: 11, color: "#5E86A3", fontFamily: "IBM Plex Mono", flexShrink: 0 }}>{idx + 1}</span>
+                  {tg && <span style={{ fontSize: 10.5, fontWeight: 800, padding: "1px 7px", borderRadius: 6, color: tc, background: `${tc}22`, flexShrink: 0 }}>{tg}</span>}
+                  <span style={{ flex: 1, minWidth: 0, fontWeight: 800, fontSize: 14.5, color: "#38BDF8", wordBreak: "break-word" }}>{p.name}</span>
+                  <span style={{ fontSize: 11, fontWeight: 700, padding: "2px 8px", borderRadius: 999, color: sc, background: `${sc}1f`, flexShrink: 0 }}>{state}</span>
+                </div>
+
+                <div style={{ display: "flex", alignItems: "center", gap: 8, margin: "8px 0" }}>
+                  <div style={{ flex: 1, height: 8, borderRadius: 4, background: "#12293D", overflow: "hidden" }}>
+                    <div style={{ width: `${pct}%`, height: "100%", background: pct >= 100 ? "#35D08C" : "#3B82F6" }} />
+                  </div>
+                  <b style={{ fontFamily: "IBM Plex Mono", fontSize: 13.5, color: pct >= 100 ? "#35D08C" : "#E7EEF5" }}>{pct}%</b>
+                </div>
+
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(7, minmax(0, 1fr))", gap: 3 }}>
+                  {PANEL_STAGES.map((g, gi) => {
+                    const v = st[g.k] || "미착수";
+                    const hasNote = !!String((p.notes || {})[g.k] || "").trim();
+                    const label = g.k === "ship" ? (v === "출고완료" ? "출고✓" : v === "완료" ? "준비" : "출고") : MOBILE_STAGE_SHORT[g.k];
+                    return (
+                      <button key={g.k} type="button" onClick={() => setPick({ panelId: p.id, idx: gi })} style={mobileCellStyle(v)}>
+                        {label}
+                        {hasNote && <span style={{ position: "absolute", top: 0, right: 0, width: 0, height: 0, borderTop: "8px solid #FFE08A", borderLeft: "8px solid transparent" }} />}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8, alignItems: "center" }}>
+                  {p.rev && <span style={{ fontSize: 11, padding: "2px 8px", borderRadius: 6, background: "#12293D", color: "#9FB4C7" }}>REV {p.rev}</span>}
+                  {st.ship === "출고완료" && p.shipDate && <span style={{ fontSize: 11, padding: "2px 8px", borderRadius: 6, background: "#2DD4BF1f", color: "#7EE7D8" }}>출고 {p.shipDate}</span>}
+                  {!readOnly ? (
+                    <button
+                      type="button"
+                      onClick={() => { const next = !inspDone(p); onSave([{ ...p, inspReq: next, inspReqAt: next ? nowStr() : "", owner: "" }]); }}
+                      style={{ fontSize: 11.5, fontWeight: 800, padding: "4px 10px", borderRadius: 6, cursor: "pointer", color: inspDone(p) ? "#07151F" : "#9FB4C7", background: inspDone(p) ? "#35D08C" : "#0F2233", border: `1px solid ${inspDone(p) ? "#35D08C" : "#315775"}` }}
+                    >{inspDone(p) ? "✔ 검사신청 작성완료" : "검사신청 확인"}</button>
+                  ) : (
+                    inspDone(p) && <span style={{ fontSize: 11, padding: "2px 8px", borderRadius: 6, background: "#35D08C1f", color: "#35D08C" }}>✔ 검사신청 작성완료</span>
+                  )}
+                </div>
+
+                {p.memo && <div style={{ marginTop: 8, fontSize: 12, color: "#9FB4C7", wordBreak: "break-word" }}>📝 {p.memo}</div>}
+                {issues.map((g) => (
+                  <div key={g.k} style={{ marginTop: 6, fontSize: 11.5, color: "#FF8A80", wordBreak: "break-word" }}>⚠ {g.label}: {String(p.notes[g.k]).trim()}</div>
+                ))}
+
+                {!readOnly && (
+                  <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
+                    <button type="button"
+                      onClick={() => { const v = window.prompt(`[${p.name}] 메모`, p.memo || ""); if (v !== null) onSave([{ ...p, memo: v.trim() }]); }}
+                      style={{ flex: 1, height: 36, borderRadius: 8, border: "1px solid #315775", background: "#122B40", color: "#8FCBE8", fontSize: 12.5, cursor: "pointer" }}>📝 메모 수정</button>
+                    <button type="button"
+                      onClick={() => { if (window.confirm(`[${p.name}] 판넬을 삭제할까요?`)) onDelete([p]); }}
+                      style={{ height: 36, padding: "0 14px", borderRadius: 8, border: "1px solid #EF535088", background: "#EF53501a", color: "#FF8A80", fontSize: 12.5, cursor: "pointer" }}>삭제</button>
+                  </div>
+                )}
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {pick && pickPanel && (() => {
+        const g = PANEL_STAGES[pick.idx];
+        const cur = (pickPanel.st || {})[g.k] || "미착수";
+        const noteTxt = String((pickPanel.notes || {})[g.k] || "").trim();
+        const showNote = readOnly ? !!noteTxt : (cur === "문제" || cur === "지연" || !!noteTxt);
+        return (
+          <div onClick={() => setPick(null)} style={{ position: "fixed", inset: 0, zIndex: 340, background: "rgba(6,14,22,0.7)", display: "flex", alignItems: "flex-end" }}>
+            <div onClick={(e) => e.stopPropagation()}
+              style={{ width: "100%", maxHeight: "85dvh", overflowY: "auto", background: "#0F2233", borderTop: "1px solid #38BDF888", borderRadius: "16px 16px 0 0", padding: "16px 16px calc(16px + env(safe-area-inset-bottom, 0px))" }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 12 }}>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: 14.5, fontWeight: 800, color: "#7DD3FC", wordBreak: "break-word" }}>{pickPanel.name}</div>
+                  <div style={{ fontSize: 12, color: "#9FB4C7", marginTop: 2 }}>
+                    {g.label} · 현재 <b style={{ color: stateColorOf(cur) }}>{g.k === "ship" && cur === "완료" ? "준비완료" : cur}</b>
+                  </div>
+                </div>
+                <button type="button" onClick={() => setPick(null)} style={{ background: "none", border: "none", color: "#7F97AC", cursor: "pointer", padding: 4, display: "flex", flexShrink: 0 }}><X size={22} /></button>
+              </div>
+
+              {!readOnly && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const st = { ...(pickPanel.st || {}) };
+                      for (let j = 0; j <= pick.idx; j++) {
+                        const k = PANEL_STAGES[j].k;
+                        const v = st[k] || "미착수";
+                        if (v === "미착수" || v === "진행") st[k] = "완료";
+                      }
+                      applySt(pickPanel, st);
+                      setPick(null);
+                    }}
+                    style={{ width: "100%", padding: "13px 12px", borderRadius: 10, fontSize: 14.5, fontWeight: 800, cursor: "pointer", border: "1px solid #35D08C", background: "#35D08C", color: "#07151F", marginBottom: 10 }}
+                  >✔ {g.label}까지 한 번에 완료</button>
+
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 8 }}>
+                    {stageOptionsOf(g.k).map((o) => {
+                      const c = stateColorOf(o);
+                      const on = cur === o;
+                      return (
+                        <button key={o} type="button"
+                          onClick={() => {
+                            applySt(pickPanel, { ...(pickPanel.st || {}), [g.k]: o });
+                            if (!["문제", "지연"].includes(o)) setPick(null);
+                          }}
+                          style={{ padding: "11px 4px", borderRadius: 9, fontSize: 13, fontWeight: 800, cursor: "pointer", color: on ? "#07151F" : c, background: on ? c : "#0B1C2C", border: `1px solid ${on ? c : `${c}77`}` }}
+                        >{g.k === "ship" && o === "완료" ? "준비완료" : o}</button>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+
+              {showNote && (
+                <div style={{ marginTop: 14 }}>
+                  <div style={{ fontSize: 12, fontWeight: 700, color: "#FF8A80", marginBottom: 6 }}>📝 {g.label} 문제 내용</div>
+                  {readOnly ? (
+                    <div style={{ fontSize: 13, color: "#E7EEF5", whiteSpace: "pre-wrap", wordBreak: "break-word", lineHeight: 1.5 }}>{noteTxt}</div>
+                  ) : (
+                    <PanelNoteBox
+                      value={noteTxt}
+                      onCommit={(v) => onSave([{ ...pickPanel, notes: { ...(pickPanel.notes || {}), [g.k]: v } }])}
+                    />
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+    </div>
+  );
+}
+
 function Dashboard({ items, txs, loadCumulativeOutTxs, onDeleteTransactions, onSelectAlertItem, mode = "dashboard", outFormSettings }) {
   const isProgressPage = mode === "progress"; // true = 공정률 관리 화면 / false = 대시보드(호선별 소모 그래프)
   const [historyModal, setHistoryModal] = useState(null); // null | "in" | "out"
@@ -6880,36 +7138,102 @@ const filteredTotalText = useMemo(() => {
   const PROG_NONE = "__none";
   const [progFolder, setProgFolder] = useState(""); // "" = 폴더 목록(첫 화면)
   const [progShipFilter, setProgShipFilter] = useState("");
+  const [isMobile, setIsMobile] = useState(() => typeof window !== "undefined" && window.innerWidth <= 768);
+  useEffect(() => {
+    const onResize = () => setIsMobile(window.innerWidth <= 768);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
   const [folderStore, setFolderStore] = useState(() => {
     try {
       const v = JSON.parse(localStorage.getItem(PROG_FOLDER_CACHE) || "[]");
       return Array.isArray(v) ? v : [];
     } catch { return []; }
   });
-  /* ---- 공정률 접근 방식 (읽기전용 / 관리자) ---- */
-  const PROG_ADMIN_CODE = "a1234"; // ← 관리자 비밀번호 (원하는 것으로 바꾸세요)
+  /* ---- 공정률 접근 방식 (읽기전용 / 관리자) · 비밀번호는 앱에서 설정 (모든 기기 공유) ---- */
+  const PROG_PW_KEY = "cfg:progpw";
+  const sha256Hex = async (text) => {
+    const raw = `mroprog:${String(text)}`;
+    try {
+      const buf = await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw));
+      return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
+    } catch {
+      return `plain:${raw}`; // 암호화 기능이 없는 환경 대비
+    }
+  };
+  // 저장된 비밀번호 값 조회: "" = 아직 안 만듦 / null = 서버 확인 실패
+  const fetchPwHash = async () => {
+    if (!supabase) return null;
+    try {
+      const { data, error } = await supabase.from("ship_issue_admin").select("value").eq("key", PROG_PW_KEY).maybeSingle();
+      if (error) throw error;
+      if (!data || !data.value) return "";
+      try { return JSON.parse(data.value).hash || ""; } catch { return ""; }
+    } catch (e) {
+      console.warn("비밀번호 조회 실패:", e);
+      return null;
+    }
+  };
+
   const [progAccess, setProgAccess] = useState("view"); // "view" = 읽기전용 / "admin" = 관리자
   const progReadOnly = progAccess !== "admin";
   const [progAdminOk, setProgAdminOk] = useState(() => {
     try { return sessionStorage.getItem("panel:progAdminOk") === "1"; } catch { return false; }
   });
-  const [progGate, setProgGate] = useState(null); // { folderId, step: "choose" | "pw", after }
+  const [progGate, setProgGate] = useState(null); // { folderId, step: "choose" | "pw" | "set", after, change }
   const [progGatePw, setProgGatePw] = useState("");
+  const [progGatePw2, setProgGatePw2] = useState("");
   const [progGateErr, setProgGateErr] = useState("");
-  const openFolderGate = (folderId) => { setProgGate({ folderId, step: "choose" }); setProgGatePw(""); setProgGateErr(""); };
-  const askAdminPw = (after, folderId = null) => { setProgGate({ folderId, step: "pw", after }); setProgGatePw(""); setProgGateErr(""); };
+  const resetGateInputs = () => { setProgGatePw(""); setProgGatePw2(""); setProgGateErr(""); };
+
+  const openFolderGate = (folderId) => { resetGateInputs(); setProgGate({ folderId, step: "choose" }); };
+
+  // 비밀번호 확인창 열기 (아직 비밀번호가 없으면 '만들기' 창으로)
+  const askAdminPw = async (after, folderId = null) => {
+    resetGateInputs();
+    const h = await fetchPwHash();
+    if (h === null) { setProgGate(null); alert("서버에서 비밀번호를 확인하지 못했습니다. 잠시 뒤 다시 시도해주세요."); return; }
+    setProgGate({ folderId, step: h ? "pw" : "set", after });
+  };
   const requireAdmin = (after) => { if (progAdminOk) after(); else askAdminPw(after); };
   const enterFolderAs = (folderId, access) => {
     const go = () => { setProgAccess(access); chooseFolder(folderId); setProgGate(null); };
     if (access === "admin" && !progAdminOk) askAdminPw(go, folderId); else go();
   };
-  const submitGatePw = () => {
-    if (progGatePw !== PROG_ADMIN_CODE) { setProgGateErr("비밀번호가 올바르지 않습니다."); return; }
+  const changeProgPw = () => { resetGateInputs(); setProgGate({ folderId: null, step: "set", after: null, change: true }); };
+
+  const finishAdminAuth = () => {
     setProgAdminOk(true);
     try { sessionStorage.setItem("panel:progAdminOk", "1"); } catch {}
     const after = progGate && progGate.after;
     setProgGate(null);
     if (after) after();
+  };
+
+  const submitGatePw = async () => {
+    const h = await fetchPwHash();
+    if (h === null) { setProgGateErr("서버에서 비밀번호를 확인하지 못했습니다."); return; }
+    if (!h) { setProgGate({ ...progGate, step: "set" }); return; } // 그 사이 비밀번호가 지워진 경우
+    if ((await sha256Hex(progGatePw)) !== h) { setProgGateErr("비밀번호가 올바르지 않습니다."); return; }
+    finishAdminAuth();
+  };
+
+  const saveNewPw = async () => {
+    if (progGatePw.length < 4) { setProgGateErr("비밀번호는 4자 이상으로 입력해주세요."); return; }
+    if (progGatePw !== progGatePw2) { setProgGateErr("두 번 입력한 비밀번호가 다릅니다."); return; }
+    if (!supabase) { setProgGateErr("서버에 연결되어 있지 않습니다."); return; }
+    try {
+      const hash = await sha256Hex(progGatePw);
+      const { error } = await supabase
+        .from("ship_issue_admin")
+        .upsert({ key: PROG_PW_KEY, value: JSON.stringify({ hash, at: nowStr() }), updated_at: new Date().toISOString() }, { onConflict: "key" });
+      if (error) throw error;
+      if (progGate && progGate.change) alert("비밀번호가 변경되었습니다.");
+      finishAdminAuth();
+    } catch (e) {
+      console.error("비밀번호 저장 오류:", e);
+      setProgGateErr("비밀번호 저장에 실패했습니다.");
+    }
   };
 
   const chooseFolder = (id) => {
@@ -7286,7 +7610,234 @@ const filteredTotalText = useMemo(() => {
         <StatCard label="안전재고 미달" value={items.filter((i) => statusOf(i) === "danger").length} unit="종" icon={AlertTriangle} color="#EF5350" onClick={() => setShortageModal(true)} />
       </div>
 
-      <div className="dash-grid" ref={gridRef}>
+      {isProgressPage && isMobile && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          {progFolder === "" ? (
+            <>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                <span style={{ fontSize: 12.5, color: "#7F97AC" }}>폴더를 눌러 공정률을 확인하세요</span>
+                <Btn onClick={() => requireAdmin(addProgFolder)} style={{ padding: "8px 12px", fontSize: 12.5, flexShrink: 0 }}>
+                  <Plus size={14} />새 폴더
+                </Btn>
+              </div>
+
+              {progFolders.length === 0 ? (
+                <EmptyState icon={ScanLine} text="폴더가 없습니다. '새 폴더'로 만들어 보세요." color="#5E86A3" />
+              ) : (
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                  {progFolders.map((f) => (
+                    <div
+                      key={f.id}
+                      onClick={() => openFolderGate(f.id)}
+                      style={{
+                        position: "relative", padding: "12px 12px 10px", borderRadius: 14, cursor: "pointer",
+                        background: "#0B1C2C", border: `1px solid ${f.late > 0 ? "#EF535077" : "#1F3B54"}`,
+                      }}
+                    >
+                      {f.id !== PROG_NONE && (
+                        <button
+                          type="button"
+                          aria-label="폴더 메뉴"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const r = e.currentTarget.getBoundingClientRect();
+                            setFolderMenu({ id: f.id, x: r.left - 140, y: r.bottom + 4 });
+                          }}
+                          style={{ position: "absolute", top: 4, right: 4, width: 32, height: 32, borderRadius: 8, border: "none", background: "transparent", color: "#9FB4C7", fontSize: 18, cursor: "pointer" }}
+                        >⋯</button>
+                      )}
+                      <div style={{ fontSize: 30, lineHeight: 1 }}>📁</div>
+                      <div style={{ marginTop: 6, fontSize: 14.5, fontWeight: 800, color: f.id === PROG_NONE ? "#F5A623" : "#7DD3FC", wordBreak: "break-word" }}>{f.label}</div>
+                      <div style={{ marginTop: 2, fontSize: 10.5, color: "#7F97AC", fontFamily: "IBM Plex Mono" }}>
+                        {f.count === 0 ? "비어 있음" : `공정 ${f.count}건 · 미완료 ${f.open}건`}
+                      </div>
+                      {f.count > 0 && (
+                        <>
+                          <div style={{ height: 6, borderRadius: 3, background: "#12293D", marginTop: 8, overflow: "hidden" }}>
+                            <div style={{ width: `${f.avg}%`, height: "100%", background: f.avg >= 100 ? "#35D08C" : "#3B82F6" }} />
+                          </div>
+                          <div style={{ marginTop: 4, fontSize: 11, color: "#9FB4C7", fontFamily: "IBM Plex Mono" }}>
+                            평균 {f.avg}%{f.late > 0 && <span style={{ color: "#EF5350" }}> · 지연 {f.late}</span>}
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  onClick={() => chooseFolder("")}
+                  style={{ padding: "7px 12px", borderRadius: 8, fontSize: 13, fontWeight: 700, cursor: "pointer", border: "1px solid #315775", background: "#122B40", color: "#8FCBE8" }}
+                >← 폴더</button>
+                <span style={{ fontSize: 15, fontWeight: 800, color: "#7DD3FC", wordBreak: "break-word" }}>📂 {folderLabel(progFolder)}</span>
+                {progReadOnly ? (
+                  <button
+                    type="button"
+                    onClick={() => requireAdmin(() => setProgAccess("admin"))}
+                    style={{ padding: "4px 10px", borderRadius: 999, fontSize: 11.5, fontWeight: 700, cursor: "pointer", border: "1px solid #38BDF888", background: "#38BDF814", color: "#7DD3FC" }}
+                  >👁 읽기전용 · 관리자로 전환</button>
+                ) : (
+                  <span
+                    onClick={changeProgPw}
+                    style={{ cursor: "pointer", padding: "4px 10px", borderRadius: 999, fontSize: 11.5, fontWeight: 700, border: "1px solid #F5A62388", background: "#F5A62314", color: "#F5A623" }}
+                  >🔑 관리자</span>
+                )}
+              </div>
+
+              {progFolderShips.length > 1 && (
+                <div style={{ display: "flex", gap: 6, overflowX: "auto", paddingBottom: 2 }}>
+                  {[{ id: "", label: "전체 호선", n: null }, ...progFolderShips.map(([s, n]) => ({ id: s, label: s, n }))].map((s) => {
+                    const on = progShipFilter === s.id;
+                    return (
+                      <button
+                        key={s.id || "all"}
+                        type="button"
+                        onClick={() => setProgShipFilter(s.id)}
+                        style={{
+                          flexShrink: 0, padding: "6px 12px", borderRadius: 999, fontSize: 12.5, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap",
+                          border: `1px solid ${on ? "#3B82F6" : "#274460"}`, background: on ? "#3B82F633" : "#0B1C2C", color: on ? "#DBEAFE" : "#9FB4C7",
+                        }}
+                      >{s.label}{s.n !== null && <span style={{ marginLeft: 5, fontSize: 10.5, opacity: 0.7 }}>{s.n}</span>}</button>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div style={{ display: "flex", gap: 8 }}>
+                <div style={{ position: "relative", flex: 1 }}>
+                  <Search size={14} color="#5E86A3" style={{ position: "absolute", left: 11, top: "50%", transform: "translateY(-50%)", pointerEvents: "none" }} />
+                  <input
+                    value={progSearch}
+                    onChange={(e) => setProgSearch(e.target.value)}
+                    placeholder="호선 · 판넬 · 업체 검색"
+                    style={{ ...inputStyle, height: 42, paddingLeft: 34, fontSize: 16 }}
+                  />
+                </div>
+                {!progReadOnly && (
+                  <Btn
+                    onClick={() => setProgForm({ ...PROG_BLANK, project: progFolder !== PROG_NONE ? progFolder : "", ship: progShipFilter || "" })}
+                    style={{ padding: "0 14px", whiteSpace: "nowrap", flexShrink: 0 }}
+                  ><Plus size={15} />공정</Btn>
+                )}
+              </div>
+
+              <div style={{ display: "flex", gap: 6, overflowX: "auto", paddingBottom: 2 }}>
+                {[
+                  { id: "active", l: `미완료 ${progStats.open}`, c: "#38BDF8" },
+                  { id: "late", l: `지연 ${progStats.late}`, c: "#EF5350" },
+                  { id: "soon", l: `임박 ${progStats.soon}`, c: "#F5A623" },
+                  { id: "done", l: `완료 ${progStats.done}`, c: "#35D08C" },
+                  { id: "hold", l: `보류 ${progStats.hold}`, c: "#F5A623" },
+                  { id: "all", l: `전체 ${progStats.total}`, c: "#9FB4C7" },
+                ].map((f) => {
+                  const on = progFilter === f.id;
+                  return (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setProgFilter(f.id)}
+                      style={{
+                        flexShrink: 0, padding: "6px 12px", borderRadius: 8, fontSize: 12.5, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap",
+                        border: `1px solid ${on ? f.c : "#1F3B54"}`, background: on ? `${f.c}22` : "#0B1C2C", color: on ? f.c : "#7F97AC",
+                      }}
+                    >{f.l}</button>
+                  );
+                })}
+              </div>
+
+              <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 12px", background: "#0B1C2C", border: "1px solid #1F3B54", borderRadius: 10 }}>
+                <span style={{ fontSize: 11.5, color: "#7F97AC", flexShrink: 0 }}>진행 평균</span>
+                <div style={{ flex: 1, height: 8, borderRadius: 4, background: "#12293D", overflow: "hidden" }}>
+                  <div style={{ width: `${progStats.avg}%`, height: "100%", background: "#35D08C" }} />
+                </div>
+                <b style={{ fontFamily: "IBM Plex Mono", color: "#35D08C" }}>{progStats.avg}%</b>
+              </div>
+
+              {progList.length === 0 ? (
+                <EmptyState icon={ScanLine} text={progRows.length === 0 ? "등록된 공정이 없습니다." : "조건에 해당하는 공정이 없습니다."} color="#5E86A3" />
+              ) : (
+                progList.map((r) => {
+                  const pct = Number(r.percent) || 0;
+                  const dd = progDdayView(r);
+                  const barColor = progBarColor(r);
+                  const sc = PROG_COLOR[r.status] || "#7F97AC";
+                  const c = r.hasPanels ? r.roll.count : null;
+                  const dday = progDday(r.due);
+                  const late = r.status !== "납품완료" && r.status !== "보류" && dday !== null && dday < 0;
+                  const sub = [r.project, r.panel, r.vendor].filter(Boolean).join(" · ");
+                  return (
+                    <div
+                      key={r.id}
+                      style={{
+                        background: "#0B1C2C", borderRadius: 12, padding: "11px 12px",
+                        border: `1px solid ${late ? "#EF535088" : "#1F3B54"}`, opacity: r.status === "납품완료" ? 0.75 : 1,
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 8 }}>
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div style={{ fontSize: 17, fontWeight: 800, color: "#38BDF8", wordBreak: "break-word" }}>{r.ship || "-"}</div>
+                          {sub && <div style={{ fontSize: 11.5, color: "#9FB4C7", marginTop: 2, wordBreak: "break-word" }}>{sub}</div>}
+                        </div>
+                        <div style={{ textAlign: "right", flexShrink: 0 }}>
+                          <div style={{ fontWeight: 800, color: dd.color, fontFamily: "IBM Plex Mono", fontSize: 14 }}>{dd.text}</div>
+                          {dd.sub && <div style={{ fontSize: 10, color: "#5E86A3", fontFamily: "IBM Plex Mono" }}>{dd.sub}</div>}
+                        </div>
+                      </div>
+
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 10 }}>
+                        <span style={{ fontSize: 11, fontWeight: 700, padding: "2px 8px", borderRadius: 999, color: sc, background: `${sc}1f`, flexShrink: 0 }}>{r.status}</span>
+                        <div style={{ flex: 1, height: 10, borderRadius: 5, background: "#12293D", overflow: "hidden" }}>
+                          <div style={{ width: `${pct}%`, height: "100%", background: barColor }} />
+                        </div>
+                        <b style={{ width: 44, textAlign: "right", fontFamily: "IBM Plex Mono", fontSize: 15, color: barColor }}>{pct}%</b>
+                      </div>
+
+                      {r.memo && <div style={{ marginTop: 8, fontSize: 11.5, color: "#7F97AC", wordBreak: "break-word" }}>📝 {r.memo}</div>}
+
+                      {r.hasPanels ? (
+                        <>
+                          <div style={{ marginTop: 8, fontSize: 11, color: "#7F97AC", fontFamily: "IBM Plex Mono" }}>
+                            출고 {c.shipped} · 완료 {c.done} · 진행 {c.prog}
+                            {c.delay + c.problem > 0 && <span style={{ color: "#EF5350" }}> · 지연/문제 {c.delay + c.problem}</span>}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setPanelModalId(r.id)}
+                            style={{ width: "100%", marginTop: 8, padding: "11px 12px", borderRadius: 10, fontSize: 14, fontWeight: 800, cursor: "pointer", border: "1px solid #38BDF866", background: "#38BDF81f", color: "#7DD3FC" }}
+                          >🧩 판넬 {r.panelCount}개 보기 ›</button>
+                        </>
+                      ) : (
+                        <div style={{ marginTop: 8, fontSize: 11.5, color: "#5E86A3" }}>등록된 판넬 없음</div>
+                      )}
+
+                      {!progReadOnly && (
+                        <div style={{ display: "flex", gap: 6, marginTop: 8, flexWrap: "wrap" }}>
+                          {!r.hasPanels && (
+                            <>
+                              <button type="button" onClick={() => commitProgPercent(r, pct - 5)} style={{ width: 40, height: 36, borderRadius: 8, border: "1px solid #274460", background: "#0F2233", color: "#9FB4C7", fontSize: 16, cursor: "pointer" }}>－5</button>
+                              <button type="button" onClick={() => commitProgPercent(r, pct + 5)} style={{ width: 40, height: 36, borderRadius: 8, border: "1px solid #274460", background: "#0F2233", color: "#9FB4C7", fontSize: 16, cursor: "pointer" }}>＋5</button>
+                              <button type="button" onClick={() => setPanelModalId(r.id)} style={{ height: 36, padding: "0 12px", borderRadius: 8, border: "1px dashed #38BDF888", background: "transparent", color: "#7DD3FC", fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}>+ 판넬 등록</button>
+                            </>
+                          )}
+                          <button type="button" onClick={() => openProgEdit(r)} style={{ marginLeft: "auto", height: 36, padding: "0 14px", borderRadius: 8, border: "1px solid #315775", background: "#122B40", color: "#8FCBE8", fontSize: 12.5, cursor: "pointer" }}>수정</button>
+                          <button type="button" onClick={() => deleteProgRow(r)} style={{ height: 36, padding: "0 12px", borderRadius: 8, border: "1px solid #EF535088", background: "#EF53501a", color: "#FF8A80", fontSize: 12.5, cursor: "pointer" }}>삭제</button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      <div className="dash-grid" ref={gridRef} style={isProgressPage && isMobile ? { display: "none" } : undefined}>
         {/* ⓪ 불출 진행 현황 (호선별 카드) */}
         <Card className="dash-board" style={{ padding: 14, ...panelStyle("board") }} {...panelDrag("board")}>
           {renderChrome("board")}
@@ -7854,7 +8405,7 @@ const filteredTotalText = useMemo(() => {
                   👁 읽기전용 · 관리자로 전환
                 </button>
               ) : (
-                <span style={{ padding: "3px 10px", borderRadius: 999, fontSize: 11.5, fontWeight: 700, border: "1px solid #F5A62388", background: "#F5A62314", color: "#F5A623" }}>
+                <span onClick={changeProgPw} title="눌러서 관리자 비밀번호 변경" style={{ cursor: "pointer", padding: "3px 10px", borderRadius: 999, fontSize: 11.5, fontWeight: 700, border: "1px solid #F5A62388", background: "#F5A62314", color: "#F5A623" }}>
                   🔑 관리자
                 </span>
               )}
@@ -8252,7 +8803,17 @@ const filteredTotalText = useMemo(() => {
           )}
         </Card>
       </div>
-      {panelModalRow && (
+      {panelModalRow && isMobile && (
+        <MobilePanelsSheet
+          row={panelModalRow}
+          panels={panelsByRow[panelModalRow.id] || []}
+          onSave={savePanels}
+          onDelete={deletePanels}
+          onClose={() => setPanelModalId(null)}
+          readOnly={progReadOnly}
+        />
+      )}
+      {panelModalRow && !isMobile && (
         <ProgressPanelsModal
           row={panelModalRow}
           readOnly={progReadOnly}
@@ -8418,6 +8979,40 @@ const filteredTotalText = useMemo(() => {
                     <div style={{ fontSize: 14, fontWeight: 800 }}>🔑 관리자용</div>
                     <div style={{ fontSize: 11.5, color: "#7F97AC", marginTop: 3 }}>비밀번호 입력 후 수정 · 관리</div>
                   </button>
+                </div>
+              </>
+            ) : progGate.step === "set" ? (
+              <>
+                <div style={{ fontSize: 15, fontWeight: 800, color: "#F5A623", marginBottom: 6 }}>
+                  {progGate.change ? "🔑 비밀번호 변경" : "🔑 관리자 비밀번호 만들기"}
+                </div>
+                {!progGate.change && (
+                  <div style={{ fontSize: 11.5, color: "#7F97AC", marginBottom: 12, lineHeight: 1.5 }}>
+                    처음 한 번만 정하면 됩니다. 이후 모든 기기에서 이 비밀번호를 사용합니다.
+                  </div>
+                )}
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  <input
+                    type="password"
+                    autoFocus
+                    value={progGatePw}
+                    onChange={(e) => { setProgGatePw(e.target.value); setProgGateErr(""); }}
+                    placeholder="새 비밀번호 (4자 이상)"
+                    style={{ ...inputStyle, textAlign: "center" }}
+                  />
+                  <input
+                    type="password"
+                    value={progGatePw2}
+                    onChange={(e) => { setProgGatePw2(e.target.value); setProgGateErr(""); }}
+                    onKeyDown={(e) => { if (e.key === "Enter") saveNewPw(); }}
+                    placeholder="한 번 더 입력"
+                    style={{ ...inputStyle, textAlign: "center" }}
+                  />
+                </div>
+                {progGateErr && <div style={{ color: "#EF5350", fontSize: 12, marginTop: 8 }}>{progGateErr}</div>}
+                <div style={{ display: "flex", gap: 8, marginTop: 14 }}>
+                  <Btn variant="ghost" style={{ flex: 1 }} onClick={() => setProgGate(null)}>취소</Btn>
+                  <Btn style={{ flex: 2 }} onClick={saveNewPw}>저장</Btn>
                 </div>
               </>
             ) : (

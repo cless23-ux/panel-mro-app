@@ -2132,6 +2132,7 @@ function AppInner() {
   const [refreshing, setRefreshing] = useState(false);
   const [pwaInstallEvent, setPwaInstallEvent] = useState(null);
   const [showPwaInstall, setShowPwaInstall] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -2782,7 +2783,7 @@ function AppInner() {
           }
                     .mobile-bottom-nav {
             height: 68px; border-top: 1px solid #16293C; background: #0F2233; display: grid;
-            grid-template-columns: 1fr 1fr 1.28fr 1fr 1fr 1fr; z-index: 50;
+            grid-template-columns: 1fr 1fr 1.28fr 1fr 1fr; z-index: 50;
             align-items: stretch; gap: 0;
             position: fixed; left: 0; right: 0; bottom: 0; width: 100%;
             padding-bottom: env(safe-area-inset-bottom, 0px);
@@ -4221,78 +4222,74 @@ function AppInner() {
           </button>
           )}
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-        <button
-          onClick={() => goToTab("consumable")}
-          title="소모자재관리"
-          style={{
-            background: tab === "consumable" ? "#FBBF2433" : "#FBBF2414",
-            border: `1px solid ${tab === "consumable" ? "#FBBF24" : "#FBBF2466"}`,
-            color: tab === "consumable" ? "#FFFFFF" : "#FDE68A",
-            borderRadius: 9,
-            padding: "7px 10px",
-            cursor: "pointer",
-            display: "flex",
-            alignItems: "center",
-            gap: 5,
-            fontSize: 12,
-            fontWeight: 800,
-            whiteSpace: "nowrap",
-          }}
-        >
-          <Zap size={15} />소모
-        </button>
-        <button
-          onClick={() => goToTab("chat")}
-          title="개인 메모"
-          style={{
-            background: tab === "chat"
-              ? "linear-gradient(135deg, #22D3EE33, #8B5CF633)"
-              : "linear-gradient(135deg, #22D3EE18, #8B5CF612)",
-            border: `1px solid ${tab === "chat" ? "#22D3EE" : "#22D3EE66"}`,
-            color: tab === "chat" ? "#FFFFFF" : "#B9F5FF",
-            borderRadius: 9,
-            padding: "7px 11px",
-            cursor: "pointer",
-            display: "flex",
-            alignItems: "center",
-            gap: 6,
-            fontSize: 12,
-            fontWeight: 800,
-            fontFamily: "'IBM Plex Mono', monospace",
-            boxShadow: tab === "chat"
-              ? "0 0 14px -4px #22D3EE"
-              : "0 0 10px -6px #22D3EE",
-          }}
-        >
-          <span style={{ position: "relative", display: "inline-flex" }}>
-            <MessageCircle size={15} />
+                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <button
+            type="button"
+            className="theme-toggle"
+            onClick={() => setMobileMenuOpen((v) => !v)}
+            aria-label="더보기 메뉴"
+            aria-expanded={mobileMenuOpen}
+            title="더보기"
+            style={{
+              position: "relative", width: 38, height: 38, padding: 0, borderRadius: 10,
+              display: "flex", alignItems: "center", justifyContent: "center",
+              ...(["progress", "shipIssue", "chat"].includes(tab) ? { boxShadow: "0 0 0 2px #F5A623" } : null),
+            }}
+          >
+            <span style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+              {[0, 1, 2].map((i) => (
+                <span key={i} style={{ width: 4, height: 4, borderRadius: "50%", background: "currentColor" }} />
+              ))}
+            </span>
             {chatUnreadCount > 0 && (
-              <span style={{
-                position: "absolute",
-                top: -9,
-                right: -11,
-                minWidth: 15,
-                height: 15,
-                padding: "0 4px",
-                borderRadius: 999,
-                background: "#EF4444",
-                color: "#FFFFFF",
-                fontSize: 9,
-                fontWeight: 900,
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                border: "2px solid #0B1724",
-                lineHeight: 1,
-              }}
-              >{chatUnreadCount > 99 ? "99+" : chatUnreadCount}</span>
+              <span style={{ position: "absolute", top: 4, right: 4, width: 9, height: 9, borderRadius: "50%", background: "#EF4444", border: "1.5px solid #fff" }} />
             )}
-          </span>
-          메모
-        </button>
+          </button>
         </div>
       </header>
+
+      {mobileMenuOpen && (
+        <>
+          <div onClick={() => setMobileMenuOpen(false)} style={{ position: "fixed", inset: 0, zIndex: 9000 }} />
+          <div
+            style={{
+              position: "fixed", top: 56, right: 8, zIndex: 9001, minWidth: 200, overflow: "hidden",
+              background: "var(--bg-card-flat)", border: "1px solid var(--border-card)", borderRadius: 12,
+              boxShadow: "0 14px 36px rgba(0,0,0,0.35)",
+            }}
+          >
+            {[
+              { id: "progress", label: "공정률 관리", Icon: ClipboardList },
+              { id: "shipIssue", label: "호선 불출관리", Icon: Anchor },
+              { id: "chat", label: "개인 메모", Icon: MessageCircle },
+            ].map(({ id, label, Icon }, idx) => {
+              const on = tab === id;
+              const neon = TAB_NEON[id] || "#38BDF8";
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => { setMobileMenuOpen(false); goToTab(id); }}
+                  style={{
+                    display: "flex", alignItems: "center", gap: 12, width: "100%", padding: "14px 16px",
+                    border: "none", borderTop: idx === 0 ? "none" : "1px solid var(--border-card)",
+                    background: on ? `${neon}22` : "transparent", color: on ? neon : "var(--text-primary)",
+                    fontSize: 15, fontWeight: 700, cursor: "pointer", textAlign: "left", whiteSpace: "nowrap",
+                  }}
+                >
+                  <Icon size={19} color={neon} />
+                  {label}
+                  {id === "chat" && chatUnreadCount > 0 && (
+                    <span style={{ marginLeft: "auto", minWidth: 18, height: 18, padding: "0 5px", borderRadius: 999, background: "#EF4444", color: "#fff", fontSize: 10.5, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center" }}>
+                      {chatUnreadCount > 99 ? "99+" : chatUnreadCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </>
+      )}
 
       {/* 메인 영역 */}
       <main
@@ -4370,14 +4367,14 @@ function AppInner() {
 
       {/* 모바일 하단 탭 */}
           <nav className="mobile-bottom-nav">
-        {["stock", "in", "out", "borrow", "shipIssue", "progress"].map((id) => {
+        {["stock", "in", "out", "borrow", "consumable"].map((id) => {
           const n = NAV.find((item) => item.id === id);
           if (!n) return null;
           const active = tab === n.id;
           const Icon = n.icon;
           const neon = TAB_NEON[n.id] || "#7F97AC";
           const isOut = n.id === "out";
-          const mobileLabel = n.id === "rawInbound" ? "원자재입고" : n.id === "shipIssue" ? "호선불출" : n.id === "progress" ? "공정률" : n.label;
+          const mobileLabel = n.id === "rawInbound" ? "원자재입고" : n.id === "consumable" ? "소모자재" : n.id === "shipIssue" ? "호선불출" : n.id === "progress" ? "공정률" : n.label;
 
           return (
             <button

@@ -6388,6 +6388,34 @@ function Dashboard({ items, txs, loadCumulativeOutTxs, onDeleteTransactions, onS
   }, [chartOutTxs, selectedShip, selectedProject, periodStart]);
 const [materialSearch, setMaterialSearch] = useState("");
 
+/* ---- 누적 상세 이력: 품목을 누르면 그 자재의 출고/반납 이력 보기 ---- */
+const [detailItem, setDetailItem] = useState(null);
+useEffect(() => {
+  if (!detailItem) return undefined;
+  const onKey = (e) => { if (e.key === "Escape") setDetailItem(null); };
+  window.addEventListener("keydown", onKey);
+  return () => window.removeEventListener("keydown", onKey);
+}, [detailItem]);
+
+const detailTxs = useMemo(() => {
+  if (!detailItem) return [];
+  const code = String(detailItem.code || "").trim().toUpperCase();
+  const sameScope = (t) => {
+    if (String(t.itemCode || "").trim().toUpperCase() !== code) return false;
+    if (String(t.shipNo || "").trim() !== selectedShip) return false;
+    if (selectedProject !== ALL_PROJECTS && String(t.project || "").trim() !== selectedProject) return false;
+    if (periodStart) {
+      const d = new Date(String(t.at || "").replace(" ", "T"));
+      if (Number.isNaN(d.getTime()) || d < periodStart) return false;
+    }
+    return true;
+  };
+  const outs = chartOutTxs.filter(sameScope);
+  const outIds = new Set(chartOutTxs.map((t) => t.id));
+  const rets = (txs || []).filter((t) => t.type === "return" && t.deleted !== true && !outIds.has(t.id) && sameScope(t));
+  return [...outs, ...rets].sort((a, b) => String(b.at || "").localeCompare(String(a.at || "")));
+}, [detailItem, chartOutTxs, txs, selectedShip, selectedProject, periodStart]);
+
 const filteredConsumption = useMemo(() => {
   const q = materialSearch.trim().toLowerCase();
   if (!q) return shipMaterialConsumption;
@@ -8145,9 +8173,11 @@ const filteredTotalText = useMemo(() => {
                         {filteredConsumption.map((m) => (
                           <div
                             key={m.code || m.name}
+                            onClick={() => setDetailItem(m)}
+                            title="눌러서 상세 이력 보기"
                             style={{
                               display: "grid", gridTemplateColumns: cols, gap: 10, alignItems: "center",
-                              padding: "6px 12px", borderBottom: "1px solid #14283A",
+                              padding: "6px 12px", borderBottom: "1px solid #14283A", cursor: "pointer",
                             }}
                           >
                             <div style={{ minWidth: 0 }}>
@@ -9090,6 +9120,95 @@ const filteredTotalText = useMemo(() => {
               )}
             </div>
           </>
+        );
+      })()}
+      {detailItem && (() => {
+        const retQty = detailTxs.filter((t) => t.type === "return").reduce((s, t) => s + (Number(t.qty) || 0), 0);
+        const unit = detailItem.unit || "EA";
+        return (
+          <div
+            onClick={() => setDetailItem(null)}
+            className="app-modal-overlay"
+            style={{ position: "fixed", inset: 0, background: "rgba(6,14,22,0.78)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 300, padding: 16 }}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{ width: "100%", maxWidth: 700, maxHeight: "88vh", display: "flex", flexDirection: "column", background: "#0F2233", border: "1px solid #274460", borderRadius: 14, padding: 22 }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10, marginBottom: 6, flexShrink: 0 }}>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: 16, fontWeight: 800, color: "#38BDF8", wordBreak: "break-word" }}>{detailItem.name}</div>
+                  <div style={{ fontSize: 11, color: "#7F97AC", fontFamily: "IBM Plex Mono", marginTop: 2 }}>{detailItem.code}</div>
+                </div>
+                <button type="button" onClick={() => setDetailItem(null)} aria-label="닫기"
+                  style={{ background: "none", border: "none", color: "#7F97AC", cursor: "pointer", padding: 4, display: "flex" }}>
+                  <X size={20} />
+                </button>
+              </div>
+
+              <div style={{ fontSize: 11.5, color: "#7DB4FF", fontWeight: 700, marginBottom: 12, flexShrink: 0 }}>
+                {selectedShip} · {selectedProject === ALL_PROJECTS ? "프로젝트 전체" : selectedProject}
+              </div>
+
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 8, marginBottom: 14, flexShrink: 0 }}>
+                {[
+                  { label: "정발주", value: detailItem.plan, color: "#F5A623" },
+                  { label: "추가건", value: detailItem.extra, color: "#38BDF8" },
+                  { label: "출고 합계", value: detailItem.qty, color: "#E7EEF5" },
+                  { label: "반납", value: retQty, color: "#22D3EE" },
+                ].map((s) => (
+                  <div key={s.label} style={{ background: "#0B1C2C", border: "1px solid #1F3B54", borderRadius: 9, padding: "8px 10px", textAlign: "center" }}>
+                    <div style={{ fontSize: 10.5, color: "#5E86A3" }}>{s.label}</div>
+                    <div style={{ fontSize: 16, fontWeight: 800, color: s.color, fontFamily: "IBM Plex Mono" }}>
+                      {Number(s.value || 0).toLocaleString()} <span style={{ fontSize: 10.5 }}>{unit}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div style={{ fontSize: 12, fontWeight: 700, color: "#C9DAE8", marginBottom: 8, flexShrink: 0 }}>
+                상세 이력 ({detailTxs.length}건)
+              </div>
+
+              <div style={{ flex: 1, minHeight: 0, overflowY: "auto", border: "1px solid #1F3B54", borderRadius: 9 }}>
+                {detailTxs.length === 0 ? (
+                  <EmptyState icon={ScanLine} text="해당 조건의 이력이 없습니다." color="#5E86A3" />
+                ) : (
+                  <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                    <thead style={{ position: "sticky", top: 0, background: "#0B1C2C", zIndex: 1 }}>
+                      <tr>
+                        <th style={thStyle}>일시</th>
+                        <th style={thStyle}>구분</th>
+                        <th style={{ ...thStyle, textAlign: "right" }}>수량</th>
+                        <th style={thStyle}>프로젝트</th>
+                        <th style={thStyle}>불출자</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {detailTxs.map((t) => {
+                        const isRet = t.type === "return";
+                        const kind = isRet ? "반납" : getIssueKind(t);
+                        const color = isRet ? "#22D3EE" : kind === "정발주" ? "#F5A623" : "#38BDF8";
+                        return (
+                          <tr key={t.id} style={{ borderTop: "1px solid #14283A" }}>
+                            <td style={{ ...tdStyle, color: "#7F97AC", fontFamily: "IBM Plex Mono", fontSize: 11.5 }}>
+                              {String(t.at || "").replace("T", " ").slice(0, 16)}
+                            </td>
+                            <td style={{ ...tdStyle, fontWeight: 700, color }}>{kind}</td>
+                            <td style={{ ...tdStyle, textAlign: "right", fontFamily: "IBM Plex Mono", fontWeight: 700, color }}>
+                              {isRet ? "-" : ""}{t.qty} {t.unit || unit}
+                            </td>
+                            <td style={{ ...tdStyle, color: "#9FB4C7" }}>{t.project || "-"}</td>
+                            <td style={{ ...tdStyle, color: "#9FB4C7" }}>{t.worker || "-"}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            </div>
+          </div>
         );
       })()}
       {rankDetail && (

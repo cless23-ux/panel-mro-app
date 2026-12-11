@@ -6362,30 +6362,43 @@ function Dashboard({ items, txs, loadCumulativeOutTxs, onDeleteTransactions, onS
   const shipMaterialConsumption = useMemo(() => {
     if (!selectedShip || selectedShip === "등록된 호선 없음") return [];
 
-    const map = {};
-    chartOutTxs
-      .filter((t) => {
-        if (String(t.shipNo || "").trim() !== selectedShip) return false;
-        if (selectedProject !== ALL_PROJECTS && String(t.project || "").trim() !== selectedProject) return false;
-        if (periodStart) {
-          const d = new Date(String(t.at || "").replace(" ", "T"));
-          if (Number.isNaN(d.getTime()) || d < periodStart) return false;
-        }
-        return true;
-      })
-      .forEach((t) => {
-        const key = t.itemName || t.itemCode;
-        if (!map[key]) {
-          map[key] = { name: key, code: t.itemCode, qty: 0, plan: 0, extra: 0, unit: t.unit || "EA" };
-        }
-        const q = Number(t.qty) || 0;
-        map[key].qty += q;
-        if (getIssueKind(t) === "정발주") map[key].plan += q;
-        else map[key].extra += q;
-      });
+    const inScope = (t) => {
+      if (String(t.shipNo || "").trim() !== selectedShip) return false;
+      if (selectedProject !== ALL_PROJECTS && String(t.project || "").trim() !== selectedProject) return false;
+      if (periodStart) {
+        const d = new Date(String(t.at || "").replace(" ", "T"));
+        if (Number.isNaN(d.getTime()) || d < periodStart) return false;
+      }
+      return true;
+    };
 
-    return Object.values(map).sort((a, b) => b.qty - a.qty);
-  }, [chartOutTxs, selectedShip, selectedProject, periodStart]);
+    const map = {};
+    const ensure = (t) => {
+      const key = t.itemName || t.itemCode;
+      if (!map[key]) map[key] = { name: key, code: t.itemCode, out: 0, qty: 0, plan: 0, extra: 0, returned: 0, unit: t.unit || "EA" };
+      return map[key];
+    };
+
+    // 출고 (정발주 / 추가건)
+    chartOutTxs.filter(inScope).forEach((t) => {
+      const m = ensure(t);
+      const q = Number(t.qty) || 0;
+      m.out += q;
+      if (getIssueKind(t) === "정발주") m.plan += q;
+      else m.extra += q;
+    });
+
+    // 반납: 같은 호선 · 프로젝트의 반납 기록을 차감
+    const outIds = new Set(chartOutTxs.map((t) => t.id));
+    (txs || [])
+      .filter((t) => t.type === "return" && t.deleted !== true && !outIds.has(t.id) && inScope(t))
+      .forEach((t) => { ensure(t).returned += Number(t.qty) || 0; });
+
+    // qty = 누적수량(순사용) = 출고 - 반납
+    return Object.values(map)
+      .map((m) => ({ ...m, qty: Math.max(0, m.out - m.returned) }))
+      .sort((a, b) => b.qty - a.qty || b.out - a.out);
+  }, [chartOutTxs, txs, selectedShip, selectedProject, periodStart]);
 const [materialSearch, setMaterialSearch] = useState("");
 
 /* ---- 누적 상세 이력: 품목을 누르면 그 자재의 출고/반납 이력 보기 ---- */
@@ -8147,12 +8160,12 @@ const filteredTotalText = useMemo(() => {
               >
                 <div style={{ position: "absolute", inset: 0, overflow: "auto" }}>
                   {(() => {
-                    const cols = "minmax(200px, 1.5fr) 70px 70px 96px minmax(220px, 2.5fr)";
-                    const maxQty = Math.max(...filteredConsumption.map((m) => m.qty), 1);
+                    const cols = "minmax(180px, 1.4fr) 64px 64px 64px 104px minmax(200px, 2.3fr)";
+                    const scale = Math.max(...filteredConsumption.map((m) => m.out), 1);
                     const th = { fontSize: 11, fontWeight: 700, color: "#7F97AC" };
                     const num = { textAlign: "right", fontFamily: "IBM Plex Mono", fontSize: 12.5, fontWeight: 700 };
                     return (
-                      <div style={{ minWidth: 720 }}>
+                      <div style={{ minWidth: 780 }}>
                         <div
                           style={{
                             position: "sticky", top: 0, zIndex: 2, display: "grid", gridTemplateColumns: cols,
@@ -8163,48 +8176,56 @@ const filteredTotalText = useMemo(() => {
                           <span style={th}>자재 ({filteredConsumption.length}종)</span>
                           <span style={{ ...th, textAlign: "right", color: "#F5A623" }}>정발</span>
                           <span style={{ ...th, textAlign: "right", color: "#38BDF8" }}>추가</span>
-                          <span style={{ ...th, textAlign: "right", color: "#E7EEF5" }}>합계</span>
-                          <span style={{ ...th, display: "flex", gap: 14 }}>
+                          <span style={{ ...th, textAlign: "right", color: "#22D3EE" }}>반납</span>
+                          <span style={{ ...th, textAlign: "right", color: "#E7EEF5" }} title="누적수량 = 정발 + 추가 − 반납">누적수량</span>
+                          <span style={{ ...th, display: "flex", gap: 12, flexWrap: "wrap" }}>
                             <span style={{ color: "#F5A623" }}>■ 정발주</span>
                             <span style={{ color: "#38BDF8" }}>■ 추가건</span>
+                            <span style={{ color: "#22D3EE" }}>▨ 반납분</span>
                           </span>
                         </div>
 
-                        {filteredConsumption.map((m) => (
-                          <div
-                            key={m.code || m.name}
-                            onClick={() => setDetailItem(m)}
-                            title="눌러서 상세 이력 보기"
-                            style={{
-                              display: "grid", gridTemplateColumns: cols, gap: 10, alignItems: "center",
-                              padding: "6px 12px", borderBottom: "1px solid #14283A", cursor: "pointer",
-                            }}
-                          >
-                            <div style={{ minWidth: 0 }}>
-                              <div
-                                title={m.name}
-                                style={{ fontSize: 12.5, fontWeight: 600, color: "#E7EEF5", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
-                              >
-                                {m.name}
-                              </div>
-                              <div style={{ fontSize: 10, color: "#5E86A3", fontFamily: "IBM Plex Mono", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                                {m.code}
-                              </div>
-                            </div>
-                            <span style={{ ...num, color: m.plan > 0 ? "#F5A623" : "#3E5975" }}>{m.plan > 0 ? m.plan.toLocaleString() : "-"}</span>
-                            <span style={{ ...num, color: m.extra > 0 ? "#38BDF8" : "#3E5975" }}>{m.extra > 0 ? m.extra.toLocaleString() : "-"}</span>
-                            <span style={{ ...num, color: "#E7EEF5" }}>
-                              {m.qty.toLocaleString()} <span style={{ fontSize: 10, fontWeight: 500, color: "#7F97AC" }}>{m.unit}</span>
-                            </span>
+                        {filteredConsumption.map((m) => {
+                          const gross = m.plan + m.extra;
+                          const f = gross > 0 ? m.qty / gross : 0;
+                          const wPlan = ((m.plan * f) / scale) * 100;
+                          const wExtra = ((m.extra * f) / scale) * 100;
+                          const wRet = (Math.max(0, m.out - m.qty) / scale) * 100;
+                          return (
                             <div
-                              title={`정발주 ${m.plan} / 추가건 ${m.extra} (${m.unit})`}
-                              style={{ height: 14, borderRadius: 4, background: "#12293D", overflow: "hidden", display: "flex" }}
+                              key={m.code || m.name}
+                              onClick={() => setDetailItem(m)}
+                              title="눌러서 상세 이력 보기"
+                              style={{
+                                display: "grid", gridTemplateColumns: cols, gap: 10, alignItems: "center",
+                                padding: "6px 12px", borderBottom: "1px solid #14283A", cursor: "pointer",
+                              }}
                             >
-                              <div style={{ width: `${(m.plan / maxQty) * 100}%`, background: "#F5A623" }} />
-                              <div style={{ width: `${(m.extra / maxQty) * 100}%`, background: "#38BDF8" }} />
+                              <div style={{ minWidth: 0 }}>
+                                <div title={m.name} style={{ fontSize: 12.5, fontWeight: 600, color: "#E7EEF5", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                  {m.name}
+                                </div>
+                                <div style={{ fontSize: 10, color: "#5E86A3", fontFamily: "IBM Plex Mono", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                  {m.code}
+                                </div>
+                              </div>
+                              <span style={{ ...num, color: m.plan > 0 ? "#F5A623" : "#3E5975" }}>{m.plan > 0 ? m.plan.toLocaleString() : "-"}</span>
+                              <span style={{ ...num, color: m.extra > 0 ? "#38BDF8" : "#3E5975" }}>{m.extra > 0 ? m.extra.toLocaleString() : "-"}</span>
+                              <span style={{ ...num, color: m.returned > 0 ? "#22D3EE" : "#3E5975" }}>{m.returned > 0 ? `-${m.returned.toLocaleString()}` : "-"}</span>
+                              <span style={{ ...num, color: "#E7EEF5" }}>
+                                {m.qty.toLocaleString()} <span style={{ fontSize: 10, fontWeight: 500, color: "#7F97AC" }}>{m.unit}</span>
+                              </span>
+                              <div
+                                title={`정발주 ${m.plan} / 추가건 ${m.extra} / 반납 ${m.returned} → 누적 ${m.qty} ${m.unit}`}
+                                style={{ height: 14, borderRadius: 4, background: "#12293D", overflow: "hidden", display: "flex" }}
+                              >
+                                <div style={{ width: `${wPlan}%`, background: "#F5A623" }} />
+                                <div style={{ width: `${wExtra}%`, background: "#38BDF8" }} />
+                                <div style={{ width: `${wRet}%`, background: "repeating-linear-gradient(45deg, #22D3EE88 0 4px, #22D3EE22 4px 8px)" }} />
+                              </div>
                             </div>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     );
                   })()}
@@ -9154,8 +9175,8 @@ const filteredTotalText = useMemo(() => {
                 {[
                   { label: "정발주", value: detailItem.plan, color: "#F5A623" },
                   { label: "추가건", value: detailItem.extra, color: "#38BDF8" },
-                  { label: "출고 합계", value: detailItem.qty, color: "#E7EEF5" },
-                  { label: "반납", value: retQty, color: "#22D3EE" },
+                  { label: "반납", value: detailItem.returned, color: "#22D3EE" },
+                  { label: "누적수량 (순사용)", value: detailItem.qty, color: "#E7EEF5" },
                 ].map((s) => (
                   <div key={s.label} style={{ background: "#0B1C2C", border: "1px solid #1F3B54", borderRadius: 9, padding: "8px 10px", textAlign: "center" }}>
                     <div style={{ fontSize: 10.5, color: "#5E86A3" }}>{s.label}</div>

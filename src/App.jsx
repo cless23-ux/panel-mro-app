@@ -13748,6 +13748,9 @@ function ConsumableView({ items, saveItems, txs, saveTxs, notify, urgentRequests
         .cons-btn.out:hover { background: #F5A623; color: #0A1622; }
                 .cons-btn.order { color: #A78BFA; background: #A78BFA1a; border-color: #A78BFA66; }
         .cons-btn.order:hover { background: #A78BFA; color: #0A1622; }
+                @media (max-width: 768px) {
+          .cons-btn.order { display: none !important; }
+        }
         .cons-order {
           display: flex; align-items: center; justify-content: space-between; gap: 8px;
           padding: 8px 12px; border-radius: 10px; font-size: 12px; font-weight: 700;

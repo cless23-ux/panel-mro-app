@@ -4075,7 +4075,17 @@ function AppInner() {
         .blind-open .prog-panel-wrap { flex: 0 1 auto !important; min-height: 0 !important; max-height: min(74vh, 820px); overflow: auto; }
         .blind-open .prog-panel-wrap > div { position: static !important; inset: auto !important; overflow: visible !important; }
         @media (prefers-reduced-motion: reduce) { .blind-open { animation: none; } }
-
+        /* ===== PC: 틀은 고정, 목록만 스크롤 (자재마스터와 같은 방식) ===== */
+        @media (min-width: 769px) {
+          .tab-panel > .fixed-frame {
+            display: flex; flex-direction: column;
+            height: calc(100vh - 84px); min-height: 520px; overflow: hidden;
+          }
+          .tab-panel > .fixed-frame > * { flex-shrink: 0; }
+          .tab-panel > .fixed-frame > .fixed-scroll {
+            flex: 1 1 0; min-height: 0; flex-shrink: 1; overflow-y: auto;
+          }
+        }
         .app-container.light-mode .mobile-header .theme-toggle {
           background: rgba(255,255,255,.18) !important;
           border: 1px solid rgba(255,255,255,.45) !important;
@@ -4981,6 +4991,7 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
   }, [undo]);
   const [bulkTag, setBulkTag] = useState("선급");
   const [picker, setPicker] = useState(null); // { panelId, stageKey(null=전체), x, y }
+  const [reqMenu, setReqMenu] = useState(null); // { panelId, x, y } 출고요청일 메뉴
   const pickerRef = useRef(null);
   pickerRef.current = picker;
 
@@ -5088,6 +5099,15 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
   const selectedPanels = panels.filter((p) => selected.includes(p.id));
   const allVisibleChecked = visible.length > 0 && visible.every((p) => selected.includes(p.id));
   const pickerPanel = picker ? panels.find((p) => p.id === picker.panelId) : null;
+    const reqPanel = reqMenu ? panels.find((p) => p.id === reqMenu.panelId) : null;
+  const reqDday = (d) => {
+    const t = new Date(`${d}T00:00:00`).getTime();
+    if (Number.isNaN(t)) return "";
+    const n = new Date();
+    const today = new Date(n.getFullYear(), n.getMonth(), n.getDate()).getTime();
+    const diff = Math.round((t - today) / 86400000);
+    return diff === 0 ? "D-Day" : diff > 0 ? `D-${diff}` : `D+${-diff}`;
+  };
 
   const setField = (p, key, v) => onSave([{ ...p, [key]: v }]);
   const todayStr = () => nowStr().slice(0, 10);
@@ -5322,6 +5342,7 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
         "진행률": panelPercent(p) / 100,
         "현재상태": panelState(p),
         "출고일": p.shipDate || "",
+        "출고요청일": p.shipReqDate || "",
         "최종 REV": p.rev || "",
         "검사신청": inspDone(p) ? "OK" : "",
         "메모": p.memo || "",
@@ -5583,8 +5604,18 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
                             );
                           })()}
                         </td>
-                        <td style={tdS}>
-                          <PanelTextInput readOnly={readOnly} value={p.name} onCommit={(v) => { if (v) setField(p, "name", v); }} style={{ width: nameW - 8, fontWeight: 700, color: "#38BDF8" }} />
+                        <td
+                          style={tdS}
+                          onContextMenu={(e) => {
+                            if (readOnly) return;
+                            e.preventDefault();
+                            setReqMenu({ panelId: p.id, x: e.clientX, y: e.clientY });
+                          }}
+                        >
+                          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                            <PanelTextInput readOnly={readOnly} value={p.name} onCommit={(v) => { if (v) setField(p, "name", v); }} style={{ width: nameW - 8, fontWeight: 700, color: "#38BDF8" }} />
+
+                          </div>
                         </td>
                         <td style={tdS}>
                           <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
@@ -5618,6 +5649,24 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
                               title="모든 공정 상태 선택 (지연 · 문제 표시, 전체 완료/초기화)"
                               style={{ ...(readOnly ? { display: "none" } : null), width: 24, height: 24, marginLeft: 4, borderRadius: 6, border: "1px solid #274460", background: "#0B1C2C", color: "#9FB4C7", cursor: "pointer", fontSize: 13, lineHeight: 1, padding: 0, flexShrink: 0 }}
                             >⋯</button>
+                                                        {p.shipReqDate && (() => {
+                              const shipped = st.ship === "출고완료";
+                              const dd = reqDday(p.shipReqDate);
+                              const late = !shipped && dd.startsWith("D+");
+                              const c = shipped ? "#2DD4BF" : late ? "#EF5350" : "#FBBF24";
+                              return (
+                                <span
+                                  title="출고요청일 (판넬명 우클릭으로 변경)"
+                                  style={{
+                                    marginLeft: 6, flexShrink: 0, whiteSpace: "nowrap", padding: "3px 10px",
+                                    borderRadius: "12px 12px 12px 3px", fontSize: 11, fontWeight: 800,
+                                    color: c, background: `${c}1f`, border: `1px solid ${c}88`,
+                                  }}
+                                >
+                                  🚚 출고요청일 {String(p.shipReqDate).slice(5)}{shipped ? " · 출고완료" : ` · ${dd}`}
+                                </span>
+                              );
+                            })()}
                             {(() => {
                               const issues = PANEL_STAGES.filter((g) => ["문제", "지연"].includes(st[g.k]) && String((p.notes || {})[g.k] || "").trim());
                               if (!issues.length) return null;
@@ -5732,7 +5781,42 @@ function ProgressPanelsModal({ row, panels, onSave, onDelete, onClose, inline = 
             ><X size={14} /></button>
           </div>
         )}
-
+        {reqMenu && reqPanel && (
+          <>
+            <div
+              onMouseDown={() => setReqMenu(null)}
+              onContextMenu={(e) => { e.preventDefault(); setReqMenu(null); }}
+              style={{ position: "fixed", inset: 0, zIndex: 2400 }}
+            />
+            <div
+              style={{
+                position: "fixed", zIndex: 2500, width: 240, padding: 12, borderRadius: 10,
+                left: Math.max(8, Math.min(reqMenu.x, window.innerWidth - 256)),
+                top: Math.max(8, Math.min(reqMenu.y, window.innerHeight - 170)),
+                background: "#0F2233", border: "1px solid #FBBF2488", boxShadow: "0 14px 36px rgba(0,0,0,0.55)",
+              }}
+            >
+              <div style={{ fontSize: 12.5, fontWeight: 800, color: "#FBBF24", marginBottom: 2 }}>🚚 출고요청일</div>
+              <div style={{ fontSize: 11.5, color: "#9FB4C7", marginBottom: 8, wordBreak: "break-word" }}>{reqPanel.name}</div>
+              <input
+                type="date"
+                autoFocus
+                value={reqPanel.shipReqDate || ""}
+                onChange={(e) => { setField(reqPanel, "shipReqDate", e.target.value); setReqMenu(null); }}
+                style={{ width: "100%", height: 32, padding: "0 8px", fontSize: 13, borderRadius: 7, outline: "none", background: "#0B1C2C", border: "1px solid #FBBF2488", color: "#E7EEF5", colorScheme: "dark" }}
+              />
+              {reqPanel.shipReqDate && (
+                <button
+                  type="button"
+                  onClick={() => { setField(reqPanel, "shipReqDate", ""); setReqMenu(null); }}
+                  style={{ width: "100%", marginTop: 8, padding: "6px 0", borderRadius: 7, border: "1px solid #EF535088", background: "#EF53501a", color: "#FF8A80", fontSize: 12, fontWeight: 700, cursor: "pointer" }}
+                >
+                  출고요청일 지우기
+                </button>
+              )}
+            </div>
+          </>
+        )}
         {/* 상태 선택 팝업 (우클릭 또는 ⋯) */}
         {picker && pickerPanel && (
           <>
@@ -5939,6 +6023,7 @@ function MobilePanelsSheet({ row, panels, onSave, onDelete, onClose, readOnly })
                   <span style={{ fontSize: 11, color: "#5E86A3", fontFamily: "IBM Plex Mono", flexShrink: 0 }}>{idx + 1}</span>
                   {tg && <span style={{ fontSize: 10.5, fontWeight: 800, padding: "1px 7px", borderRadius: 6, color: tc, background: `${tc}22`, flexShrink: 0 }}>{tg}</span>}
                   <span style={{ flex: 1, minWidth: 0, fontWeight: 800, fontSize: 14.5, color: "#38BDF8", wordBreak: "break-word" }}>{p.name}</span>
+                  {p.shipReqDate && <span style={{ fontSize: 10.5, fontWeight: 800, padding: "1px 7px", borderRadius: 10, color: "#FBBF24", background: "#FBBF241f", flexShrink: 0 }}>🚚 출고요청일 {String(p.shipReqDate).slice(5)}</span>}
                   <span style={{ fontSize: 11, fontWeight: 700, padding: "2px 8px", borderRadius: 999, color: sc, background: `${sc}1f`, flexShrink: 0 }}>{state}</span>
                 </div>
 
@@ -12799,7 +12884,7 @@ function StockView({ items, saveItems, onSelectItem, notify, urgentRequests, add
   };
 
   return (
-    <div>
+    <div className="fixed-frame">
       <Header title="재고 현황 조회" subtitle="전체 자재 실시간 재고 및 안전재고 파악 (자재 클릭 시 불출·반납·차용·입고 선택)" />
 
       <Card style={{ padding: 16, marginBottom: 16 }}>
@@ -12844,7 +12929,7 @@ function StockView({ items, saveItems, onSelectItem, notify, urgentRequests, add
           <EmptyState icon={Package} text="검색 결과가 없습니다." color="#5E86A3" />
         </Card>
       ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        <div className="fixed-scroll" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           {visibleStockItems.map((item) => {
             const st = statusOf(item);
             return (
@@ -13297,6 +13382,80 @@ function ConsumableView({ items, saveItems, txs, saveTxs, notify, urgentRequests
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [zoomedImage, setZoomedImage] = useState(null);
   const [renderLimit, setRenderLimit] = useState(200);
+    /* ---------- 발주 상태 (테스트: 소모자재만) ---------- */
+  const [orders, setOrders] = useState([]);
+  const [orderTarget, setOrderTarget] = useState(null);
+  const [orderDate, setOrderDate] = useState("");
+  const [orderQty, setOrderQty] = useState("");
+  const [orderSaving, setOrderSaving] = useState(false);
+
+  const loadOrders = useCallback(async () => {
+    if (!supabase) return;
+    try {
+      const rows = await fetchProgByPrefix("order:");
+      setOrders(
+        rows.map((r) => { try { return { key: r.key, ...JSON.parse(r.value) }; } catch { return null; } }).filter(Boolean)
+      );
+    } catch (e) { console.warn("발주 상태 조회 실패:", e); }
+  }, []);
+
+  useEffect(() => {
+    loadOrders();
+    const t = setInterval(loadOrders, 15000);
+    return () => clearInterval(t);
+  }, [loadOrders]);
+
+  const pendingOrderOf = (code) =>
+    orders.find((o) => o.status === "pending" && String(o.code).trim() === String(code).trim()) || null;
+
+  const writeOrder = async (payload) => {
+    const key = `order:${payload.code}`;
+    setOrders((prev) => [...prev.filter((o) => o.key !== key), { key, ...payload }]);
+    if (!supabase) return;
+    const { error } = await supabase
+      .from("ship_issue_admin")
+      .upsert({ key, value: JSON.stringify(payload), updated_at: new Date().toISOString() }, { onConflict: "key" });
+    if (error) throw error;
+  };
+
+  const openOrder = (item) => {
+    setOrderTarget(item);
+    setOrderDate(nowStr().slice(0, 10));
+    setOrderQty("");
+  };
+
+  const saveOrder = async () => {
+    const q = Number(orderQty);
+    if (!orderDate) { notify("발주요청일을 선택해주세요.", "err"); return; }
+    if (!q || q <= 0) { notify("발주 수량을 입력해주세요.", "err"); return; }
+    setOrderSaving(true);
+    try {
+      await writeOrder({
+        code: orderTarget.code, name: orderTarget.name, unit: orderTarget.unit,
+        qty: q, date: orderDate, status: "pending", at: nowStr(),
+      });
+      notify(`${orderTarget.name} 발주요청이 등록되었습니다.`, "ok");
+      setOrderTarget(null);
+    } catch (e) {
+      console.error(e);
+      notify("발주요청 저장에 실패했습니다.", "err");
+    } finally {
+      setOrderSaving(false);
+    }
+  };
+
+  const completeOrder = async (od) => {
+    try { await writeOrder({ ...od, status: "done", doneAt: nowStr() }); }
+    catch (e) { console.error(e); notify("발주 상태 처리에 실패했습니다.", "err"); }
+  };
+
+  const cancelOrder = async (od) => {
+    if (!window.confirm(`[${od.name}] 발주요청을 취소할까요?`)) return;
+    setOrders((prev) => prev.filter((o) => o.key !== od.key));
+    if (!supabase) return;
+    const { error } = await supabase.from("ship_issue_admin").delete().eq("key", od.key);
+    if (error) { console.error(error); notify("발주요청 취소에 실패했습니다.", "err"); loadOrders(); }
+  };
 
   const consumableItems = useMemo(() => items.filter((i) => getMaterialType(i.code) === "consumable"), [items]);
 
@@ -13372,6 +13531,23 @@ function ConsumableView({ items, saveItems, txs, saveTxs, notify, urgentRequests
         await saveTxs([...(txs || []), tx]);
       }
       notify(`${inboundTarget.name} ${qtyNum}${inboundTarget.unit} 입고 완료`, "ok");
+
+      // 발주한 코드·수량과 일치하는지 확인
+      const od = pendingOrderOf(inboundTarget.code);
+      if (od) {
+        if (Number(od.qty) === qtyNum) {
+          if (window.confirm(
+            `발주한 내용과 입고 내용이 일치합니다.\n\n` +
+            `자재: ${od.name}\n코드: ${od.code}\n발주요청일: ${od.date}\n발주수량: ${od.qty}${od.unit}\n\n` +
+            `[확인]을 누르면 발주 상태가 '입고완료'로 처리됩니다.`
+          )) {
+            await completeOrder(od);
+            notify(`${od.name} 발주 상태가 처리되었습니다.`, "ok");
+          }
+        } else {
+          notify(`입고수량(${qtyNum})이 발주수량(${od.qty})과 달라 발주 상태는 그대로 유지됩니다.`, "info");
+        }
+      }
       setInboundTarget(null);
     } finally {
       setInboundSubmitting(false);
@@ -13506,7 +13682,7 @@ function ConsumableView({ items, saveItems, txs, saveTxs, notify, urgentRequests
   const totalPeriodQty = useMemo(() => consumptionSummary.reduce((s, i) => s + i.qty, 0), [consumptionSummary]);
 
   return (
-    <div>
+    <div className="fixed-frame">
       <Header title="소모자재 관리" subtitle="소모자재 재고 현황 · 입고 · 출고 · 부족 시 발주요청" />
             <style>{`
         .cons-summary { display: flex; gap: 16px; flex-wrap: wrap; padding: 0 4px; font-size: 12.5px; color: var(--text-muted); }
@@ -13570,6 +13746,18 @@ function ConsumableView({ items, saveItems, txs, saveTxs, notify, urgentRequests
         .cons-btn.in:hover { background: #35D08C; color: #0A1622; }
         .cons-btn.out { color: #F5A623; background: #F5A6231a; border-color: #F5A62366; }
         .cons-btn.out:hover { background: #F5A623; color: #0A1622; }
+                .cons-btn.order { color: #A78BFA; background: #A78BFA1a; border-color: #A78BFA66; }
+        .cons-btn.order:hover { background: #A78BFA; color: #0A1622; }
+        .cons-order {
+          display: flex; align-items: center; justify-content: space-between; gap: 8px;
+          padding: 8px 12px; border-radius: 10px; font-size: 12px; font-weight: 700;
+          color: #C4B5FD; background: #A78BFA1a; border: 1px solid #A78BFA55;
+        }
+        .cons-order button { background: none; border: none; color: #C4B5FD; cursor: pointer; font-size: 13px; padding: 0 2px; }
+        .app-container.light-mode .cons-order,
+        .app-container.light-mode .cons-order button,
+        .app-container.light-mode .cons-btn.order { color: #6D28D9; }
+        .app-container.light-mode .cons-btn.order:hover { color: #FFFFFF; }
 
         /* 밝은 화면에서 글자가 잘 보이도록 */
         .app-container.light-mode .cons-btn.in,
@@ -13617,7 +13805,7 @@ function ConsumableView({ items, saveItems, txs, saveTxs, notify, urgentRequests
           </div>
         </div>
       </Card>
-
+          <div className="fixed-scroll">
       {filteredItems.length === 0 ? (
         <Card style={{ padding: 20, marginBottom: 20 }}>
           <EmptyState icon={Zap} text="등록된 소모자재가 없습니다." color="#5E86A3" />
@@ -13673,13 +13861,25 @@ function ConsumableView({ items, saveItems, txs, saveTxs, notify, urgentRequests
                         <span className="cons-bar-mark" title="안전재고 기준선" />
                       </div>
                     </div>
-
+                    {(() => {
+                      const od = pendingOrderOf(item.code);
+                      if (!od) return null;
+                      return (
+                        <div className="cons-order">
+                          <span>📦 발주중 · 요청일 {od.date} · {od.qty}{od.unit} <b>(입고 대기)</b></span>
+                          <button type="button" onClick={() => cancelOrder(od)} title="발주요청 취소">✕</button>
+                        </div>
+                      );
+                    })()}
                     <div className="cons-actions">
                       <button type="button" className="cons-btn in" onClick={() => openInbound(item)}>
                         <ArrowDownToLine size={15} /> 입고
                       </button>
                       <button type="button" className="cons-btn out" onClick={() => openOutbound(item)}>
                         <ArrowUpFromLine size={15} /> 출고
+                      </button>
+                                            <button type="button" className="cons-btn order" onClick={() => openOrder(item)}>
+                        🛒 발주확인
                       </button>
                       {st !== "ok" && (
                         <UrgentRequestButton item={item} requests={urgentRequests} addRequest={addUrgentRequest} notify={notify} size="small" />
@@ -13816,7 +14016,38 @@ function ConsumableView({ items, saveItems, txs, saveTxs, notify, urgentRequests
           </div>
         )}
       </Card>
-
+            </div>
+      {orderTarget && (
+        <div className="app-modal-overlay" onClick={() => setOrderTarget(null)} style={{ position: "fixed", inset: 0, background: "rgba(6,14,22,0.78)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 300, padding: 20 }}>
+          <div onClick={(e) => e.stopPropagation()} style={{ width: "100%", maxWidth: 380, background: "#0F2233", border: "1px solid #A78BFA55", borderRadius: 14, padding: 20 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4, color: "#A78BFA", fontWeight: 700, fontSize: 15 }}>
+              🛒 발주요청 등록
+            </div>
+            <div style={{ fontSize: 13, color: "#C9DAE8", marginBottom: 4 }}>{orderTarget.name}</div>
+            <div style={{ fontSize: 11, color: "#7F97AC", fontFamily: "IBM Plex Mono", marginBottom: 14 }}>
+              코드: {orderTarget.code} · 현재고 {orderTarget.stock}{orderTarget.unit}
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 10, marginBottom: 16 }}>
+              <Field label="발주요청일">
+                <input style={inputStyle} type="date" value={orderDate} onChange={(e) => setOrderDate(e.target.value)} />
+              </Field>
+              <Field label={`발주 수량 (${orderTarget.unit})`}>
+                <input style={{ ...inputStyle, fontWeight: "bold", color: "#A78BFA" }} type="number" min="1" value={orderQty} onChange={(e) => setOrderQty(e.target.value)} placeholder="수량 입력" autoFocus />
+              </Field>
+              {pendingOrderOf(orderTarget.code) && (
+                <div style={{ fontSize: 11.5, color: "#F5A623" }}>※ 이미 진행 중인 발주요청이 있습니다. 저장하면 새 내용으로 바뀝니다.</div>
+              )}
+            </div>
+            <div style={{ display: "flex", gap: 8 }}>
+              <Btn variant="ghost" style={{ flex: 1 }} onClick={() => setOrderTarget(null)}>취소</Btn>
+              <Btn style={{ flex: 2, background: "#A78BFA", border: "1px solid #A78BFA", color: "#0A1622" }} onClick={saveOrder} disabled={orderSaving}>
+                {orderSaving ? "저장 중..." : "발주요청 등록"}
+              </Btn>
+            </div>
+          </div>
+        </div>
+      )}
+  
       {/* 입고 모달 (관리자/PC 전용 버튼에서만 열림) */}
       {inboundTarget && (
         <div className="app-modal-overlay" onClick={() => setInboundTarget(null)} style={{ position: "fixed", inset: 0, background: "rgba(6,14,22,0.78)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 300, padding: 20 }}>
@@ -20939,7 +21170,7 @@ function StaleItemsView({ items, txs, notify }) {
   );
 
   return (
-    <div>
+        <div className="fixed-frame">
       <Header title="장기 미사용 자재" subtitle="설정한 기간 동안 입출고 이력이 없는 자재를 모아 확인하고 관리합니다" />
 
       <Card style={{ padding: 16, marginBottom: 16 }}>
@@ -20983,11 +21214,11 @@ function StaleItemsView({ items, txs, notify }) {
         <StatCard label="입출고 이력 전혀 없음" value={totalNeverMoved} unit="종" icon={AlertTriangle} color="#F5A623" />
       </div>
 
-      <Card style={{ padding: 8 }}>
+      <Card className="fixed-scroll" style={{ padding: "0 8px 8px" }}>
         {filteredRows.length === 0 ? (
           <EmptyState icon={CheckCircle2} text="조건에 해당하는 장기 미사용 자재가 없습니다." color="#35D08C" />
         ) : (
-          <div className="mobile-scroll-table" style={{ maxHeight: "calc(100vh - 380px)", overflowY: "auto" }}>
+          <div className="mobile-scroll-table">
             <table>
               <thead style={{ position: "sticky", top: 0, background: "#0F2233" }}>
                 <tr style={{ color: "#5E86A3", fontFamily: "IBM Plex Mono", fontSize: 11.5, textTransform: "uppercase" }}>

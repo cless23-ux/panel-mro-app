@@ -14021,7 +14021,7 @@ function ConsumableView({ items, saveItems, txs, saveTxs, notify, urgentRequests
         <div className="app-modal-overlay" onClick={() => setOrderTarget(null)} style={{ position: "fixed", inset: 0, background: "rgba(6,14,22,0.78)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 300, padding: 20 }}>
           <div onClick={(e) => e.stopPropagation()} style={{ width: "100%", maxWidth: 380, background: "#0F2233", border: "1px solid #A78BFA55", borderRadius: 14, padding: 20 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4, color: "#A78BFA", fontWeight: 700, fontSize: 15 }}>
-              🛒 발주요청 등록
+              🛒 발주확인 등록
             </div>
             <div style={{ fontSize: 13, color: "#C9DAE8", marginBottom: 4 }}>{orderTarget.name}</div>
             <div style={{ fontSize: 11, color: "#7F97AC", fontFamily: "IBM Plex Mono", marginBottom: 14 }}>
@@ -14041,7 +14041,7 @@ function ConsumableView({ items, saveItems, txs, saveTxs, notify, urgentRequests
             <div style={{ display: "flex", gap: 8 }}>
               <Btn variant="ghost" style={{ flex: 1 }} onClick={() => setOrderTarget(null)}>취소</Btn>
               <Btn style={{ flex: 2, background: "#A78BFA", border: "1px solid #A78BFA", color: "#0A1622" }} onClick={saveOrder} disabled={orderSaving}>
-                {orderSaving ? "저장 중..." : "발주요청 등록"}
+                {orderSaving ? "저장 중..." : "발주확인 등록"}
               </Btn>
             </div>
           </div>

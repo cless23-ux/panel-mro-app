@@ -11888,6 +11888,26 @@ function StockIssueModal({ item: itemProp, outFormSettings, notify, reloadItems,
   const [worker, setWorker] = useState((isLocalMode || isConsumable) ? (history.worker[0] || "") : "");
   const [submitting, setSubmitting] = useState(false);
   const [photoZoom, setPhotoZoom] = useState(false);
+    // 발주 진행중 알림 (소모자재 · 작업자 확인용)
+  const [pendingOrder, setPendingOrder] = useState(null);
+  useEffect(() => {
+    if (!isConsumable || !supabase) return undefined;
+    let alive = true;
+    (async () => {
+      try {
+        const { data } = await supabase
+          .from("ship_issue_admin")
+          .select("value")
+          .eq("key", `order:${itemProp.code}`)
+          .maybeSingle();
+        if (!alive || !data) return;
+        const v = JSON.parse(data.value);
+        if (v && v.status === "pending") setPendingOrder(v);
+      } catch (e) { console.warn("발주 상태 조회 실패:", e); }
+    })();
+    return () => { alive = false; };
+  }, [itemProp.code, isConsumable]);
+
 
   // 소모자재 불출자 후보: 최근 입력한 이름 + 등록된 불출자
   const consWorkerOptions = Array.from(new Set([...history.worker, ...workerOptions]));
@@ -12170,7 +12190,18 @@ function StockIssueModal({ item: itemProp, outFormSettings, notify, reloadItems,
             )}
           </div>
           {item.image_url && <div className="stock-issue-hint">사진을 누르면 크게 볼 수 있어요</div>}
-
+          {pendingOrder && (
+            <div style={{
+              flexShrink: 0, marginBottom: 10, padding: "9px 12px", borderRadius: 8,
+              background: "#A78BFA1a", border: "1px solid #A78BFA77", color: "#C4B5FD",
+              fontSize: 12.5, fontWeight: 700, lineHeight: 1.5,
+            }}>
+              📦 발주 진행중입니다
+              <div style={{ fontSize: 11.5, fontWeight: 500, color: "#B9A8F5", marginTop: 2 }}>
+                요청일 {pendingOrder.date} · {pendingOrder.qty}{pendingOrder.unit} (입고 대기)
+              </div>
+            </div>
+          )}
           {/* 자재 정보 + 현재고 */}
           <div className="stock-issue-info" style={{ background: "#0B1C2C", border: "1px solid #1F3B54", borderRadius: 8, padding: "10px 12px", marginBottom: 14 }}>
             <div style={{ display: "flex", justifyContent: "space-between", gap: 10, alignItems: "flex-start" }}>
@@ -14480,6 +14511,135 @@ function IdleBadge({ info }) {
     </span>
   );
 }
+/* ---------------- 현재고 '최근 수정' 표시 (7일간) ---------------- */
+function StockEditBadge({ rec, onClick }) {
+  if (!rec) return null;
+  const t = new Date(String(rec.at || "").replace(" ", "T")).getTime();
+  if (Number.isNaN(t)) return null;
+  const days = Math.floor((Date.now() - t) / 86400000);
+  if (days >= 7) return null; // 7일이 지나면 자동으로 사라짐
+  const when = days <= 0 ? "오늘" : `${days}일전`;
+  return (
+    <span
+      onClick={(e) => { e.stopPropagation(); onClick && onClick(); }}
+      title={`${rec.at} 수정 · ${rec.from} → ${rec.to} (눌러서 기록 보기)`}
+      style={{
+        marginLeft: 6, padding: "1px 6px", borderRadius: 8, fontSize: 10, fontWeight: 800,
+        color: "#FBBF24", background: "#FBBF241f", border: "1px solid #FBBF2477",
+        whiteSpace: "nowrap", cursor: "pointer", verticalAlign: "middle",
+      }}
+    >
+      ✎ 수정 {when}
+    </span>
+  );
+}
+/* ---------------- 현재고 수정기록 창 ---------------- */
+function StockEditLogModal({ initialSearch = "", onClose }) {
+  useModalBackClose(onClose);
+  const [logs, setLogs] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [search, setSearch] = useState(initialSearch);
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const rows = await fetchProgByPrefix("stockedit:");
+        if (!alive) return;
+        setLogs(
+          rows
+            .map((r) => { try { return { key: r.key, ...JSON.parse(r.value) }; } catch { return null; } })
+            .filter(Boolean)
+            .sort((a, b) => String(b.at).localeCompare(String(a.at)))
+        );
+      } catch (e) {
+        console.warn("현재고 수정기록 조회 실패:", e);
+      } finally {
+        if (alive) setLoading(false);
+      }
+    })();
+    return () => { alive = false; };
+  }, []);
+
+  const list = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return logs;
+    return logs.filter((l) => String(l.code || "").toLowerCase().includes(q) || String(l.name || "").toLowerCase().includes(q));
+  }, [logs, search]);
+
+  return (
+    <div
+      onClick={onClose}
+      className="app-modal-overlay"
+      style={{ position: "fixed", inset: 0, background: "rgba(6,14,22,0.78)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1100, padding: 16 }}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        style={{ width: "100%", maxWidth: 760, maxHeight: "88vh", display: "flex", flexDirection: "column", background: "#0F2233", border: "1px solid #38BDF866", borderRadius: 14, padding: 20 }}
+      >
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
+          <div>
+            <div style={{ fontSize: 16, fontWeight: 800, color: "#7DD3FC" }}>📝 현재고 수정기록</div>
+            <div style={{ fontSize: 11.5, color: "#7F97AC", marginTop: 2 }}>자재마스터에서 현재고를 직접 수정한 내역 · 총 {list.length}건</div>
+          </div>
+          <button type="button" onClick={onClose} aria-label="닫기" style={{ background: "none", border: "none", color: "#7F97AC", cursor: "pointer", padding: 4, display: "flex" }}>
+            <X size={20} />
+          </button>
+        </div>
+
+        <input
+          style={{ ...inputStyle, marginBottom: 12 }}
+          placeholder="자재명 또는 코드 검색"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+
+        <div style={{ flex: 1, minHeight: 0, overflowY: "auto", border: "1px solid #1F3B54", borderRadius: 8 }}>
+          {loading ? (
+            <div style={{ padding: 30, textAlign: "center", color: "#5E86A3" }}>불러오는 중...</div>
+          ) : list.length === 0 ? (
+            <EmptyState icon={ScanLine} text="수정기록이 없습니다." color="#5E86A3" />
+          ) : (
+            <table style={{ width: "100%", borderCollapse: "collapse" }}>
+              <thead style={{ position: "sticky", top: 0, background: "#0B1C2C", zIndex: 1 }}>
+                <tr>
+                  <th style={thStyle}>수정일시</th>
+                  <th style={thStyle}>자재</th>
+                  <th style={{ ...thStyle, textAlign: "right" }}>변경 내용</th>
+                  <th style={{ ...thStyle, textAlign: "right" }}>증감</th>
+                </tr>
+              </thead>
+              <tbody>
+                {list.map((l) => {
+                  const diff = (Number(l.to) || 0) - (Number(l.from) || 0);
+                  const c = diff > 0 ? "#35D08C" : "#EF5350";
+                  return (
+                    <tr key={l.key} style={{ borderTop: "1px solid #14283A" }}>
+                      <td style={{ ...tdStyle, color: "#7F97AC", fontFamily: "IBM Plex Mono", fontSize: 11.5 }}>{l.at}</td>
+                      <td style={{ ...tdStyle, whiteSpace: "normal" }}>
+                        <div style={{ color: "#38BDF8", fontWeight: 600 }}>{l.name}</div>
+                        <div style={{ color: "#7F97AC", fontFamily: "IBM Plex Mono", fontSize: 10.5 }}>{l.code}</div>
+                      </td>
+                      <td style={{ ...tdStyle, textAlign: "right", fontFamily: "IBM Plex Mono", fontWeight: 700 }}>
+                        <span style={{ color: "#9FB4C7" }}>{l.from}</span>
+                        <span style={{ color: "#5E86A3", margin: "0 6px" }}>→</span>
+                        <span style={{ color: "#E7EEF5" }}>{l.to}</span>
+                        <span style={{ fontSize: 10.5, color: "#7F97AC", marginLeft: 4 }}>{l.unit}</span>
+                      </td>
+                      <td style={{ ...tdStyle, textAlign: "right", fontFamily: "IBM Plex Mono", fontWeight: 800, color: c }}>
+                        {diff > 0 ? "+" : ""}{diff}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
 function MasterView({ txs, items, saveItems, notify, urgentRequests, resolveUrgentRequest, cartItems, addToCart, removeFromCart, clearCart, searchPreset, onConsumeSearchPreset }) {
   const blank = { code: "", name: "", spec: "", unit: "EA", stock: 0, safety: 0, location: "", manufacturer: "", category: "", memo: "", image_url: "", in_use: false, item_no: "" };
   const MATERIAL_PREFIX_BY_TYPE = { raw: "1", sub: "2", consumable: "4" };
@@ -14725,6 +14885,38 @@ const masterPageNumbers = useMemo(() => {
   };
   const [editingStockCode, setEditingStockCode] = useState(null);
   const [editingStockValue, setEditingStockValue] = useState("");
+    const [stockLogOpen, setStockLogOpen] = useState(null); // { search } 현재고 수정기록 창
+      // 최근 7일 안에 현재고를 수정한 자재 (코드 → 가장 최근 수정기록)
+  const [recentStockEdits, setRecentStockEdits] = useState({});
+  const loadRecentStockEdits = useCallback(async () => {
+    if (!supabase) return;
+    try {
+      const since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+      const { data, error } = await supabase
+        .from("ship_issue_admin")
+        .select("key, value")
+        .like("key", "stockedit:%")
+        .gte("updated_at", since)
+        .limit(1000);
+      if (error) throw error;
+      const map = {};
+      (data || []).forEach((r) => {
+        try {
+          const v = JSON.parse(r.value);
+          const prev = map[v.code];
+          if (!prev || String(v.at) > String(prev.at)) map[v.code] = v;
+        } catch { /* 깨진 기록은 건너뜀 */ }
+      });
+      setRecentStockEdits(map);
+    } catch (e) {
+      console.warn("최근 수정 표시 조회 실패:", e);
+    }
+  }, []);
+  useEffect(() => {
+    loadRecentStockEdits();
+    const t = setInterval(loadRecentStockEdits, 60000);
+    return () => clearInterval(t);
+  }, [loadRecentStockEdits]);
 
   const startEditStock = (item) => {
     setEditingStockCode(item.code);
@@ -14737,9 +14929,35 @@ const masterPageNumbers = useMemo(() => {
       notify("현재고는 0 이상의 숫자여야 합니다.", "err");
       return;
     }
+    const target = items.find((i) => i.code === code);
+    const before = Number(target?.stock) || 0;
+
+    // 값이 그대로면 저장·기록 없이 닫기
+    if (target && before === num) {
+      setEditingStockCode(null);
+      setEditingStockValue("");
+      return;
+    }
+
     const nextItems = items.map((i) => (i.code === code ? { ...i, stock: num } : i));
     await saveItems(nextItems);
-    notify("현재고가 수정되었습니다.", "ok");
+
+    // 수정기록 저장 (언제 / 몇 → 몇)
+    if (target && supabase) {
+      try {
+        const payload = { code: target.code, name: target.name, unit: target.unit || "", from: before, to: num, at: nowStr() };
+        const { error } = await supabase
+          .from("ship_issue_admin")
+          .upsert({ key: `stockedit:${uid("STK")}`, value: JSON.stringify(payload), updated_at: new Date().toISOString() }, { onConflict: "key" });
+        if (error) throw error;
+      } catch (e) {
+        console.error("현재고 수정기록 저장 실패:", e);
+        notify("현재고는 수정됐지만 수정기록 저장에는 실패했습니다.", "err");
+      }
+    }
+
+    loadRecentStockEdits();
+    notify(`현재고가 ${before} → ${num} 으로 수정되었습니다.`, "ok");
     setEditingStockCode(null);
     setEditingStockValue("");
   };
@@ -15395,6 +15613,7 @@ const masterPageNumbers = useMemo(() => {
         .master-table-view thead th input:not([type="checkbox"]) { height: 26px; }
         .master-table-view col:nth-child(7) { width: 178px !important; }
         .master-table-view col:nth-child(9) { width: 125px !important; }
+        .master-table-view col:nth-child(11) { width: 160px !important; }
       `}</style>
 
       {/* 제목 + 버튼 (한 줄) */}
@@ -15428,6 +15647,7 @@ const masterPageNumbers = useMemo(() => {
           </button>
 
           <Btn onClick={() => setSaveModalOpen(true)} variant="subtle"><Download size={14} />엑셀 저장</Btn>
+                    <Btn onClick={() => setStockLogOpen({ search: "" })} variant="subtle">📝 현재고 수정기록</Btn>
           <Btn onClick={openQrLabelModal} variant="subtle" disabled={qrExporting}>
             <QrCode size={14} />{qrExporting ? "생성 중..." : `QR 라벨${selectedQrCodes.length ? ` (${selectedQrCodes.length})` : ""}`}
           </Btn>
@@ -15893,13 +16113,16 @@ const masterPageNumbers = useMemo(() => {
                         style={{ ...inputStyle, width: 84, padding: "4px 8px", fontSize: 13 }}
                       />
                     ) : (
-                      <span
-                        onClick={() => startEditStock(i)}
-                        title="클릭하여 현재고 수정"
-                        style={{ cursor: "pointer", display: "inline-block", padding: "3px 8px", border: "1px solid #F5A62366", borderRadius: 5, background: "#0B1C2C" }}
-                      >
-                        {i.stock}
-                      </span>
+                      <>
+                        <span
+                          onClick={() => startEditStock(i)}
+                          title="클릭하여 현재고 수정"
+                          style={{ cursor: "pointer", display: "inline-block", padding: "3px 8px", border: "1px solid #F5A62366", borderRadius: 5, background: "#0B1C2C" }}
+                        >
+                          {i.stock}
+                        </span>
+                        <StockEditBadge rec={recentStockEdits[i.code]} onClick={() => setStockLogOpen({ search: i.code })} />
+                      </>
                     )}
                   </td>
                   <td style={{ fontFamily: "IBM Plex Mono", color: "#7F97AC", fontSize: 13 }}>
@@ -16147,9 +16370,12 @@ const masterPageNumbers = useMemo(() => {
                         style={{ ...inputStyle, width: 70, padding: "2px 4px", fontSize: 13, display: "inline-block" }}
                       />
                     ) : (
-                      <span onClick={() => startEditStock(i)} style={{ cursor: "pointer", borderBottom: "1px dashed #5E86A3" }}>
-                        {i.stock}
-                      </span>
+                      <>
+                        <span onClick={() => startEditStock(i)} style={{ cursor: "pointer", borderBottom: "1px dashed #5E86A3" }}>
+                          {i.stock}
+                        </span>
+                        <StockEditBadge rec={recentStockEdits[i.code]} />
+                      </>
                     )}{" "}
                                         {editingUnitCode === i.code ? (
                       <input
@@ -16703,10 +16929,23 @@ const masterPageNumbers = useMemo(() => {
               >
                 {it.blocked ? "✅ 사용금지 해제" : "🚫 사용금지 설정"}
               </button>
+              <button
+                type="button"
+                onClick={(e) => { e.stopPropagation(); setRowMenu(null); setStockLogOpen({ search: it.code }); }}
+                style={{
+                  display: "block", width: "100%", textAlign: "left", padding: "10px 14px", background: "none", border: "none",
+                  cursor: "pointer", fontSize: 13, fontWeight: 700, whiteSpace: "nowrap", color: "#7DD3FC",
+                }}
+              >
+                📝 이 자재 현재고 수정기록
+              </button>
             </div>
           </>
         );
       })()}
+            {stockLogOpen && (
+        <StockEditLogModal initialSearch={stockLogOpen.search} onClose={() => setStockLogOpen(null)} />
+      )}
       {qrModalItem && window.innerWidth > 768 && (
         <div className="app-modal-overlay" style={{
           position: "fixed", top: 0, left: 0, right: 0, bottom: 0, background: "rgba(0,0,0,0.75)",
@@ -19347,7 +19586,9 @@ function ShipIssueAdminView({
   .select("key, value")
   .not("key", "like", "pnl:%")
   .not("key", "like", "prog:%")
-  .not("key", "like", "progfolder:%");
+  .not("key", "like", "progfolder:%")
+  .not("key", "like", "stockedit:%")
+  .not("key", "like", "order:%");
         if (error) {
           console.warn("ship_issue_admin 조회 실패:", error);
         } else {
@@ -21282,10 +21523,10 @@ function StaleItemsView({ items, txs, notify }) {
     </div>
   );
 }
-function OptionListEditor({ title, description, category, options, saveCategory, notify, placeholder, collapsible = false }) {
+function OptionListEditor({ title, description, category, options, saveCategory, notify, placeholder, collapsible = false, defaultExpanded = false }) {
   const [draft, setDraft] = useState("");
   const [saving, setSaving] = useState(false);
-  const [expanded, setExpanded] = useState(!collapsible);
+  const [expanded, setExpanded] = useState(!collapsible || defaultExpanded);
 
   // 목록 순서 변경용
   const [dragIndex, setDragIndex] = useState(null);
@@ -21595,53 +21836,83 @@ function OptionListEditor({ title, description, category, options, saveCategory,
 
 function SidebarMenuManager({ hiddenNavIds, toggleHiddenNav, notify }) {
   const manageable = NAV.filter((n) => n.id !== "settings");
+  const shownCount = manageable.filter((n) => !hiddenNavIds.includes(n.id)).length;
 
   return (
-    <Card style={{ padding: 20 }}>
-      <SectionLabel>PC 사이드바 메뉴 관리</SectionLabel>
-      <div style={{ fontSize: 12, color: "#7F97AC", marginTop: -6, marginBottom: 14, fontFamily: "IBM Plex Mono" }}>
-        당장 사용하지 않는 메뉴는 꺼두면 PC 화면 좌측 사이드바에서 숨길 수 있습니다. (모바일 하단 탭에는 영향 없음, 이 기기에만 저장됨)
+    <Card style={{ padding: 18 }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap", marginBottom: 4 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 14.5, fontWeight: 800, color: "var(--text-primary)" }}>
+          <span style={{ width: 3, height: 16, borderRadius: 2, background: "#3B82F6", display: "inline-block" }} />
+          PC 사이드바 메뉴 관리
+        </div>
+        <span style={{
+          fontSize: 11.5, fontWeight: 700, padding: "3px 10px", borderRadius: 999,
+          color: "#35D08C", background: "#35D08C1a", border: "1px solid #35D08C55",
+          fontFamily: "'IBM Plex Mono', monospace",
+        }}>
+          표시 {shownCount} / 전체 {manageable.length}
+        </span>
       </div>
-      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      <div style={{ fontSize: 12, color: "#7F97AC", marginBottom: 14, lineHeight: 1.5 }}>
+        사용하지 않는 메뉴는 꺼두면 PC 좌측 사이드바에서 숨겨집니다. 모바일 하단 탭에는 영향이 없고, 모든 기기에 공통 적용됩니다.
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(210px, 1fr))", gap: 8 }}>
         {manageable.map((n) => {
           const hidden = hiddenNavIds.includes(n.id);
           const Icon = n.icon;
+          const toggle = () => {
+            toggleHiddenNav(n.id);
+            notify?.(hidden ? `[${n.label}] 메뉴가 다시 표시됩니다.` : `[${n.label}] 메뉴를 숨겼습니다.`, "info");
+          };
           return (
             <div
               key={n.id}
+              role="switch"
+              aria-checked={!hidden}
+              tabIndex={0}
+              onClick={toggle}
+              onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } }}
               style={{
-                display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10,
-                padding: "10px 12px", background: "#0B1C2C", border: "1px solid #274460", borderRadius: 8,
+                display: "flex", alignItems: "center", gap: 10, padding: "10px 12px", borderRadius: 10,
+                cursor: "pointer", userSelect: "none", minWidth: 0,
+                border: `1px solid ${hidden ? "#274460" : "#35D08C55"}`,
+                background: hidden ? "#0B1C2C" : "#35D08C0f",
+                transition: "background .15s, border-color .15s",
               }}
             >
-              <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
-                <Icon size={16} color={hidden ? "#5E86A3" : "#38BDF8"} />
-                <span style={{ fontSize: 13.5, color: hidden ? "#5E86A3" : "#E7EEF5", fontWeight: 600 }}>
+              <span style={{
+                width: 30, height: 30, borderRadius: 8, flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center",
+                background: hidden ? "#16324A" : "#38BDF81f",
+              }}>
+                <Icon size={15} color={hidden ? "#5E86A3" : "#38BDF8"} />
+              </span>
+
+              <span style={{ flex: 1, minWidth: 0 }}>
+                <span style={{
+                  display: "block", fontSize: 13, fontWeight: 700, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
+                  color: hidden ? "#5E86A3" : "#E7EEF5",
+                }}>
                   {n.label}
                 </span>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={!hidden}
-                onClick={() => {
-                  toggleHiddenNav(n.id);
-                  notify?.(hidden ? `[${n.label}] 메뉴가 다시 표시됩니다.` : `[${n.label}] 메뉴를 숨겼습니다.`, "info");
-                }}
-                style={{
-                  position: "relative", width: 46, height: 26, borderRadius: 999, flexShrink: 0,
-                  border: "1px solid " + (hidden ? "#274460" : "#35D08C"),
-                  background: hidden ? "#0F2233" : "#35D08C33",
-                  cursor: "pointer", transition: "background .15s, border-color .15s",
-                }}
-              >
+                {(n.locked || n.pcOnly) && (
+                  <span style={{ display: "block", fontSize: 10, color: "#5E86A3", marginTop: 1 }}>
+                    {n.locked ? "🔒 준비중" : "PC 전용"}
+                  </span>
+                )}
+              </span>
+
+              <span style={{
+                position: "relative", width: 38, height: 22, borderRadius: 999, flexShrink: 0,
+                border: `1px solid ${hidden ? "#274460" : "#35D08C"}`,
+                background: hidden ? "#0F2233" : "#35D08C33",
+                transition: "background .15s, border-color .15s",
+              }}>
                 <span style={{
-                  position: "absolute", top: 2, left: hidden ? 2 : 22,
-                  width: 20, height: 20, borderRadius: "50%",
-                  background: hidden ? "#5E86A3" : "#35D08C",
-                  transition: "left .15s",
+                  position: "absolute", top: 2, left: hidden ? 2 : 18, width: 16, height: 16, borderRadius: "50%",
+                  background: hidden ? "#5E86A3" : "#35D08C", transition: "left .15s",
                 }} />
-              </button>
+              </span>
             </div>
           );
         })}
@@ -21651,45 +21922,74 @@ function SidebarMenuManager({ hiddenNavIds, toggleHiddenNav, notify }) {
 }
 
 function OutFormSettingsView({ settings, saveCategory, notify, hiddenNavIds, toggleHiddenNav }) {
+  const [listTab, setListTab] = useState("ships");
+
+  const tabs = [
+    { id: "ships", label: "호선", title: "호선 목록", placeholder: "예: H-2024",
+      desc: "직접 입력도 가능하지만, 등록해두면 검색 추천 목록으로 표시됩니다." },
+    { id: "projects", label: "프로젝트", title: "프로젝트 목록", placeholder: "예: MSBD/LVSB",
+      desc: "직접 입력도 가능하지만, 등록해두면 검색 추천 목록으로 표시됩니다." },
+    { id: "processes", label: "공정구분", title: "공정구분 목록", placeholder: "예: 배전반 결선", desc: "" },
+    { id: "workers", label: "불출자", title: "불출자 목록", placeholder: "예: 울산에이원", desc: "" },
+  ];
+  const cur = tabs.find((t) => t.id === listTab) || tabs[0];
+
   return (
     <div>
-      <Header title="불출 설정 관리" subtitle="출고(스캔) 화면의 호선 · 프로젝트 · 공정구분 · 불출자 목록을 관리합니다 (PC 전용 · 전 기기 자동 동기화)" />
-      <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+      <Header title="불출 설정 관리" subtitle="사이드바 메뉴와 출고(스캔) 화면의 호선 · 프로젝트 · 공정구분 · 불출자 목록을 관리합니다 (PC 전용 · 전 기기 자동 동기화)" />
+
+      <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
         <SidebarMenuManager hiddenNavIds={hiddenNavIds} toggleHiddenNav={toggleHiddenNav} notify={notify} />
+
+        <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 4 }}>
+          <span style={{ fontSize: 13, fontWeight: 800, color: "var(--text-secondary)" }}>📋 출고 화면 목록 관리</span>
+          <span style={{ flex: 1, height: 1, background: "var(--border-card)" }} />
+        </div>
+
+        {/* 탭 */}
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          {tabs.map((t) => {
+            const on = listTab === t.id;
+            const count = (settings[t.id] || []).length;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setListTab(t.id)}
+                style={{
+                  display: "inline-flex", alignItems: "center", gap: 8, padding: "9px 18px", borderRadius: 10,
+                  cursor: "pointer", fontSize: 13.5, fontWeight: 800,
+                  border: `1px solid ${on ? "#3B82F6" : "#274460"}`,
+                  background: on ? "#3B82F626" : "#0B1C2C",
+                  color: on ? "#93C5FD" : "#9FB4C7",
+                  boxShadow: on ? "0 0 0 1px #3B82F6" : "none",
+                }}
+              >
+                {t.label}
+                <span style={{
+                  minWidth: 24, padding: "1px 8px", borderRadius: 999, fontSize: 11, fontWeight: 800, textAlign: "center",
+                  fontFamily: "'IBM Plex Mono', monospace",
+                  color: on ? "#DBEAFE" : "#7F97AC", background: on ? "#3B82F6" : "#16324A",
+                }}>
+                  {count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* 선택한 목록 하나만 넓게 */}
         <OptionListEditor
-          title="호선 목록"
-          description="출고 화면에서는 직접 입력도 가능하지만, 여기 등록해두면 검색 추천 목록으로 표시됩니다."
-          category="ships"
-          options={settings.ships}
+          key={cur.id}
+          title={cur.title}
+          description={cur.desc}
+          category={cur.id}
+          options={settings[cur.id] || []}
           saveCategory={saveCategory}
           notify={notify}
-          placeholder="예: H-2024"
-          collapsible
-        />
-        <OptionListEditor
-          title="프로젝트 목록"
-          description="출고 화면에서는 직접 입력도 가능하지만, 여기 등록해두면 검색 추천 목록으로 표시됩니다."
-          category="projects"
-          options={settings.projects}
-          saveCategory={saveCategory}
-          notify={notify}
-          placeholder="예: MSBD/LVSB"
-        />
-        <OptionListEditor
-          title="공정구분 목록"
-          category="processes"
-          options={settings.processes}
-          saveCategory={saveCategory}
-          notify={notify}
-          placeholder="예: 배전반 결선"
-        />
-        <OptionListEditor
-          title="불출자 목록"
-          category="workers"
-          options={settings.workers}
-          saveCategory={saveCategory}
-          notify={notify}
-          placeholder="예: 울산에이원"
+          placeholder={cur.placeholder}
+          collapsible={cur.id === "ships"}
+          defaultExpanded
         />
       </div>
     </div>

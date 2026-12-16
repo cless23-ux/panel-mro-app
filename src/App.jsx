@@ -6530,6 +6530,88 @@ const filteredTotalText = useMemo(() => {
   const total = filteredConsumption.reduce((s, m) => s + m.qty, 0);
   return `${total.toLocaleString()} ${units[0]}`;
 }, [filteredConsumption]);
+  /* ---- 호선별 누적 상세 이력 엑셀 다운로드 ---- */
+  const exportShipExcel = (wholeShip) => {
+    if (!selectedShip || selectedShip === "등록된 호선 없음") { alert("호선을 먼저 선택해주세요."); return; }
+    if (!window.XLSX) { alert("엑셀 기능을 불러오지 못했습니다. 새로고침 후 다시 시도해주세요."); return; }
+
+    const projFilter = !wholeShip && selectedProject !== ALL_PROJECTS ? selectedProject : null;
+    const inScope = (t) => {
+      if (String(t.shipNo || "").trim() !== selectedShip) return false;
+      if (projFilter && String(t.project || "").trim() !== projFilter) return false;
+      if (periodStart) {
+        const d = new Date(String(t.at || "").replace(" ", "T"));
+        if (Number.isNaN(d.getTime()) || d < periodStart) return false;
+      }
+      return true;
+    };
+
+    const outs = chartOutTxs.filter(inScope);
+    const outIds = new Set(chartOutTxs.map((t) => t.id));
+    const rets = (txs || []).filter((t) => t.type === "return" && t.deleted !== true && !outIds.has(t.id) && inScope(t));
+    if (outs.length === 0 && rets.length === 0) { alert("다운로드할 이력이 없습니다."); return; }
+
+    // 요약 (프로젝트 + 자재코드별)
+    const map = {};
+    const ensure = (t) => {
+      const proj = String(t.project || "").trim() || "-";
+      const k = `${proj}||${String(t.itemCode || "").trim().toUpperCase()}`;
+      if (!map[k]) map[k] = { proj, code: t.itemCode, name: t.itemName, unit: t.unit || "EA", plan: 0, extra: 0, returned: 0 };
+      return map[k];
+    };
+    outs.forEach((t) => {
+      const m = ensure(t);
+      const q = Number(t.qty) || 0;
+      if (getIssueKind(t) === "정발주") m.plan += q; else m.extra += q;
+    });
+    rets.forEach((t) => { ensure(t).returned += Number(t.qty) || 0; });
+
+    const net = (m) => Math.max(0, m.plan + m.extra - m.returned);
+    const summary = Object.values(map)
+      .sort((a, b) => a.proj.localeCompare(b.proj, "ko") || net(b) - net(a))
+      .map((m) => ({
+        "호선": selectedShip,
+        "프로젝트": m.proj,
+        "자재코드": csvSafe(m.code),
+        "자재명": csvSafe(m.name),
+        "단위": m.unit,
+        "정발주": m.plan,
+        "추가건": m.extra,
+        "반납": m.returned,
+        "누적수량(순사용)": net(m),
+      }));
+
+    // 상세 이력 (출고 + 반납, 최신순)
+    const detail = [...outs, ...rets]
+      .sort((a, b) => String(b.at || "").localeCompare(String(a.at || "")))
+      .map((t) => {
+        const isRet = t.type === "return";
+        const q = Number(t.qty) || 0;
+        return {
+          "일시": String(t.at || "").replace("T", " ").slice(0, 16),
+          "구분": isRet ? "반납" : getIssueKind(t),
+          "호선": selectedShip,
+          "프로젝트": String(t.project || "").trim() || "-",
+          "자재코드": csvSafe(t.itemCode),
+          "자재명": csvSafe(t.itemName),
+          "수량": isRet ? -q : q,
+          "단위": t.unit || "EA",
+          "불출자": csvSafe(t.worker),
+        };
+      });
+
+    const wb = window.XLSX.utils.book_new();
+    const ws1 = window.XLSX.utils.json_to_sheet(summary);
+    ws1["!cols"] = [{ wch: 10 }, { wch: 16 }, { wch: 26 }, { wch: 34 }, { wch: 7 }, { wch: 9 }, { wch: 9 }, { wch: 9 }, { wch: 16 }];
+    const ws2 = window.XLSX.utils.json_to_sheet(detail);
+    ws2["!cols"] = [{ wch: 17 }, { wch: 8 }, { wch: 10 }, { wch: 16 }, { wch: 26 }, { wch: 34 }, { wch: 9 }, { wch: 7 }, { wch: 14 }];
+    window.XLSX.utils.book_append_sheet(wb, ws1, "요약");
+    window.XLSX.utils.book_append_sheet(wb, ws2, "상세이력");
+
+    const safe = (v) => String(v || "").replace(/[\\/:*?"<>|]/g, "_");
+    const scopeName = projFilter ? `_${safe(projFilter)}` : "_전체프로젝트";
+    window.XLSX.writeFile(wb, `MRO_호선누적_${safe(selectedShip)}${scopeName}_${nowStr().split(" ")[0]}.xlsx`);
+  };
   /* ---- 그래프: 자재별 막대 하나만 사용 ---- */
   const chartMode = "material";
   const PIE_COLORS = ["#38BDF8", "#F5A623", "#35D08C", "#A78BFA", "#F472B6", "#FBBF24", "#22D3EE", "#EF5350"];
@@ -8107,6 +8189,33 @@ const filteredTotalText = useMemo(() => {
                 호선별 부자재 누적 상세 이력
                 <span style={{ color: "#5E86A3", fontSize: 10.5, fontWeight: 500 }}>{PERIOD_META[period].label} 기준</span>
               </div>
+            </div>
+
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              <button
+                type="button"
+                onClick={() => exportShipExcel(false)}
+                title={`${selectedShip} · ${selectedProject === ALL_PROJECTS ? "프로젝트 없음" : selectedProject} 만 다운로드`}
+                style={{
+                  display: "inline-flex", alignItems: "center", gap: 5, height: 28, padding: "0 11px", borderRadius: 7,
+                  fontSize: 11.5, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap",
+                  border: "1px solid #35D08C88", background: "#35D08C1a", color: "#35D08C",
+                }}
+              >
+                <Download size={13} />선택 항목 엑셀
+              </button>
+              <button
+                type="button"
+                onClick={() => exportShipExcel(true)}
+                title={`${selectedShip} 호선의 모든 프로젝트를 한 파일로 다운로드`}
+                style={{
+                  display: "inline-flex", alignItems: "center", gap: 5, height: 28, padding: "0 11px", borderRadius: 7,
+                  fontSize: 11.5, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap",
+                  border: "1px solid #38BDF888", background: "#38BDF81a", color: "#7DD3FC",
+                }}
+              >
+                <Download size={13} />{selectedShip || "호선"} 전체 프로젝트
+              </button>
             </div>
 
 

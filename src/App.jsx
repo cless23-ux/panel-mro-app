@@ -19697,7 +19697,8 @@ function ShipIssueAdminView({
   .not("key", "like", "prog:%")
   .not("key", "like", "progfolder:%")
   .not("key", "like", "stockedit:%")
-  .not("key", "like", "order:%");
+  .not("key", "like", "order:%")
+  .not("key", "like", "rawborrow:%");
         if (error) {
           console.warn("ship_issue_admin 조회 실패:", error);
         } else {
@@ -22110,7 +22111,404 @@ function readBorrowMeta(t) {
   if (!m) return {};
   try { return JSON.parse(decodeURIComponent(m[1])); } catch { return {}; }
 }
+/* ---------------- 원자재 차용 (호선 ↔ 호선 · 직접 작성) ---------------- */
+const RAW_BORROW_PREFIX = "rawborrow:";
 
+function useRawBorrows() {
+  const [list, setList] = useState([]);
+
+  const load = useCallback(async () => {
+    if (!supabase) return;
+    try {
+      const rows = await fetchProgByPrefix(RAW_BORROW_PREFIX);
+      setList(
+        rows
+          .map((r) => {
+            try { return { id: String(r.key).slice(RAW_BORROW_PREFIX.length), ...JSON.parse(r.value) }; }
+            catch { return null; }
+          })
+          .filter(Boolean)
+      );
+    } catch (e) {
+      console.warn("원자재 차용 조회 실패:", e);
+    }
+  }, []);
+
+  useEffect(() => {
+    load();
+    const t = setInterval(load, 15000);
+    return () => clearInterval(t);
+  }, [load]);
+
+  const save = useCallback(async (rec) => {
+    const { id, ...rest } = rec;
+    setList((prev) => (prev.some((r) => r.id === id) ? prev.map((r) => (r.id === id ? rec : r)) : [rec, ...prev]));
+    if (!supabase) return;
+    const { error } = await supabase
+      .from("ship_issue_admin")
+      .upsert({ key: `${RAW_BORROW_PREFIX}${id}`, value: JSON.stringify(rest), updated_at: new Date().toISOString() }, { onConflict: "key" });
+    if (error) { load(); throw error; }
+  }, [load]);
+
+  const remove = useCallback(async (id) => {
+    setList((prev) => prev.filter((r) => r.id !== id));
+    if (!supabase) return;
+    const { error } = await supabase.from("ship_issue_admin").delete().eq("key", `${RAW_BORROW_PREFIX}${id}`);
+    if (error) { load(); throw error; }
+  }, [load]);
+
+  return { list, save, remove, reload: load };
+}
+
+/* 원자재 차용 등록 팝업 */
+function RawBorrowModal({ shipOptions, notify, onSave, onClose }) {
+  useModalBackClose(onClose);
+  const [borrowShip, setBorrowShip] = useState("");
+  const [fromShip, setFromShip] = useState("");
+  const [name, setName] = useState("");
+  const [qty, setQty] = useState("");
+  const [unit, setUnit] = useState("EA");
+  const [date, setDate] = useState(() => nowStr().slice(0, 10));
+  const [note, setNote] = useState("");
+  const [photo, setPhoto] = useState("");
+  const [uploading, setUploading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const camRef = useRef(null);
+  const galRef = useRef(null);
+
+  const pickPhoto = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      setUploading(true);
+      notify("사진을 올리는 중...", "info");
+      const url = await compressAndUploadImage(file, "rawborrow");
+      setPhoto(url);
+      notify("사진이 등록되었습니다.", "ok");
+    } catch (err) {
+      console.error(err);
+      notify(`사진 등록 실패: ${err?.message || err}`, "err");
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const qtyNum = Number(qty);
+  const ready = !saving && !uploading && !!borrowShip && !!fromShip && !!name.trim() && qtyNum > 0 && !!date;
+
+  const submit = async () => {
+    if (saving) return;
+    if (!borrowShip) { notify("차용 호선을 선택해주세요.", "err"); return; }
+    if (!fromShip) { notify("대여 호선을 선택해주세요.", "err"); return; }
+    if (borrowShip === fromShip) { notify("차용 호선과 대여 호선이 같습니다.", "err"); return; }
+    if (!name.trim()) { notify("자재명을 입력해주세요.", "err"); return; }
+    if (!qtyNum || qtyNum <= 0) { notify("수량을 입력해주세요.", "err"); return; }
+    if (!window.confirm(
+      `다음 내용으로 원자재 차용을 등록할까요?\n\n` +
+      `${borrowShip} 호선이 ${fromShip} 호선의 자재를 차용\n자재: ${name.trim()}\n수량: ${qtyNum}${unit}\n날짜: ${date}`
+    )) return;
+
+    setSaving(true);
+    try {
+      await onSave({
+        id: uid("RBR"), borrowShip, fromShip, name: name.trim(), qty: qtyNum, unit, date,
+        note: note.trim(), photo, returnedQty: 0, returns: [], at: nowStr(),
+      });
+      notify("원자재 차용이 등록되었습니다.", "ok");
+      onClose();
+    } catch (err) {
+      console.error(err);
+      notify("원자재 차용 저장에 실패했습니다.", "err");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div
+      onClick={onClose}
+      className="app-modal-overlay"
+      style={{ position: "fixed", inset: 0, background: "rgba(6,14,22,0.78)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 300, padding: 12 }}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        style={{ width: "100%", maxWidth: 520, maxHeight: "94dvh", overflowY: "auto", background: "#0F2233", border: "1px solid #FBBF2488", borderRadius: 14, padding: 18 }}
+      >
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
+          <div style={{ fontSize: 15, fontWeight: 800, color: "#FBBF24" }}>🏗️ 원자재 차용 등록</div>
+          <button type="button" onClick={onClose} aria-label="닫기" style={{ background: "none", border: "none", color: "#7F97AC", cursor: "pointer", padding: 4, display: "flex" }}>
+            <X size={20} />
+          </button>
+        </div>
+
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <div className="out-field-grid">
+            <Field label="차용 호선 (빌려 쓰는 호선)">
+              <StrictAutocompleteInput value={borrowShip} onChange={setBorrowShip} options={shipOptions} placeholder="호선 검색 후 선택" />
+            </Field>
+            <Field label="대여 호선 (자재 원래 호선)">
+              <StrictAutocompleteInput value={fromShip} onChange={setFromShip} options={shipOptions} placeholder="호선 검색 후 선택" />
+            </Field>
+          </div>
+
+          <Field label="자재명 (직접 작성)">
+            <input style={inputStyle} value={name} onChange={(e) => setName(e.target.value)} placeholder="예: 0.6/1KV HFX-PSW SCP-1.0" />
+          </Field>
+
+          <div className="out-field-grid">
+            <Field label="수량">
+              <input
+                style={{ ...inputStyle, fontWeight: "bold", color: "#FBBF24" }}
+                type="number" min="1" value={qty} onChange={(e) => setQty(e.target.value)} placeholder="수량 입력"
+              />
+            </Field>
+            <Field label="단위">
+              <Select value={unit} onChange={(e) => setUnit(e.target.value)} options={["EA", "M", "kg", "roll", "set"]} />
+            </Field>
+          </div>
+
+          <Field label="차용 날짜">
+            <input style={inputStyle} type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+          </Field>
+
+          <div>
+            <div style={{ fontSize: 13, color: "var(--text-tertiary)", fontWeight: 600, marginBottom: 6 }}>자재 사진 (어떤 자재인지 확인용)</div>
+            <input ref={camRef} type="file" accept="image/*" capture="environment" style={{ display: "none" }} onChange={pickPhoto} />
+            <input ref={galRef} type="file" accept="image/*" style={{ display: "none" }} onChange={pickPhoto} />
+            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+              <Btn variant="subtle" disabled={uploading} onClick={() => camRef.current?.click()} style={{ padding: "9px 14px", fontSize: 13 }}>
+                <Camera size={16} />촬영
+              </Btn>
+              <Btn variant="subtle" disabled={uploading} onClick={() => galRef.current?.click()} style={{ padding: "9px 14px", fontSize: 13 }}>
+                <ImageIcon size={16} />갤러리
+              </Btn>
+              {uploading && <span style={{ fontSize: 12, color: "#F5A623" }}>올리는 중...</span>}
+              {photo && !uploading && (
+                <div style={{ display: "flex", alignItems: "center", gap: 8, marginLeft: "auto" }}>
+                  <img src={photo} alt="미리보기" style={{ width: 52, height: 52, borderRadius: 8, objectFit: "cover", border: "1px solid #FBBF24" }} />
+                  <button type="button" onClick={() => setPhoto("")} style={{ background: "none", border: "none", color: "#EF5350", cursor: "pointer", fontSize: 12 }}>삭제</button>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <Field label="메모 (선택)">
+            <input style={inputStyle} value={note} onChange={(e) => setNote(e.target.value)} placeholder="예: 급하게 먼저 사용, 추후 입고되면 반납" />
+          </Field>
+
+          <Btn
+            onClick={submit}
+            disabled={!ready}
+            style={{
+              width: "100%", fontWeight: "bold", fontSize: 15,
+              background: ready ? "#FBBF24" : "#1F3B54", border: `1px solid ${ready ? "#FBBF24" : "#1F3B54"}`,
+              color: ready ? "#0A1622" : "#5E86A3",
+            }}
+          >
+            <Repeat size={17} />{saving ? "저장 중..." : "원자재 차용 등록"}
+          </Btn>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* 원자재 차용 현황 (카드 안에 들어가는 내용) */
+function RawBorrowStatus({ list, onSave, onRemove, notify }) {
+  const [filter, setFilter] = useState("open");
+  const [search, setSearch] = useState("");
+  const [zoom, setZoom] = useState(null);
+  const [retTarget, setRetTarget] = useState(null);
+  const [retQty, setRetQty] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const rows = useMemo(
+    () =>
+      list
+        .map((r) => {
+          const returned = Number(r.returnedQty) || 0;
+          return { ...r, returned, remain: Math.max(0, (Number(r.qty) || 0) - returned) };
+        })
+        .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")) || String(b.at || "").localeCompare(String(a.at || ""))),
+    [list]
+  );
+  const openCount = rows.filter((r) => r.remain > 0).length;
+
+  const shown = rows.filter((r) => {
+    if (filter === "open" && r.remain <= 0) return false;
+    if (filter === "done" && r.remain > 0) return false;
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
+    return [r.name, r.borrowShip, r.fromShip, r.note].some((v) => String(v || "").toLowerCase().includes(q));
+  });
+
+  const submitReturn = async () => {
+    const r = retTarget;
+    if (!r || busy) return;
+    const q = Number(retQty);
+    if (!q || q <= 0 || q > r.remain) { notify(`반납 수량은 1 이상 ${r.remain}${r.unit} 이하로 입력해주세요.`, "err"); return; }
+    if (!window.confirm(`${r.name} ${q}${r.unit}를 반납 처리할까요?`)) return;
+    setBusy(true);
+    try {
+      const { returned, remain, ...base } = r;
+      await onSave({ ...base, returnedQty: returned + q, returns: [...(r.returns || []), { qty: q, at: nowStr() }] });
+      notify(`${r.name} ${q}${r.unit} 반납 처리되었습니다.`, "ok");
+      setRetTarget(null);
+    } catch (e) {
+      console.error(e);
+      notify("반납 처리에 실패했습니다.", "err");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeRow = async (r) => {
+    if (!window.confirm(`[${r.name}] 차용 기록을 삭제할까요?\n(잘못 등록한 경우에만 사용하세요)`)) return;
+    try { await onRemove(r.id); notify("차용 기록이 삭제되었습니다.", "info"); }
+    catch (e) { console.error(e); notify("삭제에 실패했습니다.", "err"); }
+  };
+
+  const chip = (id, label, color) => {
+    const on = filter === id;
+    return (
+      <button
+        key={id} type="button" onClick={() => setFilter(id)}
+        style={{
+          height: 32, padding: "0 14px", borderRadius: 8, fontSize: 12.5, fontWeight: 700, cursor: "pointer",
+          fontFamily: "'IBM Plex Mono', monospace", whiteSpace: "nowrap",
+          border: `1px solid ${on ? color : "#1F3B54"}`, background: on ? `${color}1f` : "#0B1C2C", color: on ? color : "#7F97AC",
+        }}
+      >{label}</button>
+    );
+  };
+
+  return (
+    <>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 12 }}>
+        {chip("open", `차용중 (${openCount})`, "#FBBF24")}
+        {chip("done", "반납완료", "#35D08C")}
+        {chip("all", "전체", "#38BDF8")}
+        <input
+          style={{ ...inputStyle, flex: 1, minWidth: 130, height: 34, padding: "4px 12px", fontSize: 13 }}
+          placeholder="자재명, 호선 검색" value={search} onChange={(e) => setSearch(e.target.value)}
+        />
+      </div>
+
+      {shown.length === 0 ? (
+        <EmptyState icon={Repeat} text="해당하는 원자재 차용 내역이 없습니다." color="#5E86A3" />
+      ) : (
+        <div className="borrow-pane-body" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          {shown.map((r) => {
+            const done = r.remain <= 0;
+            return (
+              <div key={r.id} style={{ background: "#0B1C2C", borderRadius: 10, padding: "10px 12px", border: "1px solid #1F3B54", opacity: done ? 0.7 : 1 }}>
+                <div style={{ display: "flex", gap: 10 }}>
+                  {r.photo ? (
+                    <img
+                      src={r.photo} alt={r.name} onClick={() => setZoom(r.photo)} title="사진 확대"
+                      style={{ width: 56, height: 56, borderRadius: 8, objectFit: "cover", flexShrink: 0, cursor: "zoom-in", border: "1px solid #274460" }}
+                    />
+                  ) : (
+                    <div style={{ width: 56, height: 56, borderRadius: 8, flexShrink: 0, background: "#0F2233", border: "1px dashed #274460", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                      <ImageIcon size={18} color="#3E5975" />
+                    </div>
+                  )}
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div style={{ fontWeight: 700, fontSize: 14, color: "#FBBF24", wordBreak: "break-word" }}>{r.name}</div>
+                    <div style={{ fontSize: 12, color: "#C9DAE8", marginTop: 3 }}>
+                      <b style={{ color: "#38BDF8" }}>{r.borrowShip}</b> 호선이 <b style={{ color: "#F472B6" }}>{r.fromShip}</b> 호선 자재를 차용
+                    </div>
+                  </div>
+                  <span style={{
+                    alignSelf: "flex-start", flexShrink: 0, fontSize: 10.5, fontWeight: 700, padding: "2px 8px", borderRadius: 10,
+                    fontFamily: "'IBM Plex Mono', monospace",
+                    color: done ? "#35D08C" : "#FBBF24", background: done ? "#35D08C1f" : "#FBBF241f",
+                  }}>{done ? "반납완료" : "차용중"}</span>
+                </div>
+
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 6, marginTop: 8 }}>
+                  {[
+                    { label: "차용", value: `${r.qty} ${r.unit}`, color: "#E7EEF5" },
+                    { label: "반납", value: `${r.returned} ${r.unit}`, color: "#35D08C" },
+                    { label: "미반납", value: `${r.remain} ${r.unit}`, color: r.remain > 0 ? "#FBBF24" : "#5E86A3" },
+                  ].map((s) => (
+                    <div key={s.label} style={{ background: "#0F2233", border: "1px solid #1F3B54", borderRadius: 8, padding: "5px 8px", textAlign: "center" }}>
+                      <div style={{ fontSize: 10, color: "#5E86A3" }}>{s.label}</div>
+                      <div style={{ fontSize: 13, fontWeight: 700, color: s.color, fontFamily: "IBM Plex Mono" }}>{s.value}</div>
+                    </div>
+                  ))}
+                </div>
+
+                <div style={{ fontSize: 11, color: "#9FB4C7", marginTop: 8, lineHeight: 1.6 }}>
+                  차용일 {r.date}
+                  {r.note ? <><br />메모: {r.note}</> : null}
+                  {(r.returns || []).map((x, i) => (
+                    <div key={i} style={{ color: "#35D08C" }}>↩ {String(x.at).slice(0, 16)} · {x.qty}{r.unit} 반납</div>
+                  ))}
+                </div>
+
+                <div style={{ display: "flex", gap: 6, marginTop: 10 }}>
+                  {!done && (
+                    <Btn
+                      onClick={() => { setRetTarget(r); setRetQty(String(r.remain)); }}
+                      style={{ flex: 1, padding: "8px 12px", fontSize: 13, background: "#35D08C", border: "1px solid #35D08C", color: "#0A1622" }}
+                    >
+                      <RotateCcw size={14} />반납 처리
+                    </Btn>
+                  )}
+                  <button
+                    type="button" onClick={() => removeRow(r)} title="잘못 등록한 기록 삭제"
+                    style={{ padding: "0 12px", borderRadius: 8, border: "1px solid #4A2A2A", background: "transparent", color: "#EF5350", cursor: "pointer", fontSize: 12 }}
+                  >삭제</button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {retTarget && (
+        <div
+          onClick={() => setRetTarget(null)} className="app-modal-overlay"
+          style={{ position: "fixed", inset: 0, background: "rgba(6,14,22,0.78)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 400, padding: 20 }}
+        >
+          <div onClick={(e) => e.stopPropagation()} style={{ width: "100%", maxWidth: 360, background: "#0F2233", border: "1px solid #35D08C55", borderRadius: 14, padding: 20 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6, color: "#35D08C", fontWeight: 700, fontSize: 15 }}>
+              <RotateCcw size={18} /> 원자재 차용 반납
+            </div>
+            <div style={{ fontSize: 13.5, color: "#C9DAE8", marginBottom: 4 }}>{retTarget.name}</div>
+            <div style={{ fontSize: 11, color: "#7F97AC", marginBottom: 14 }}>
+              {retTarget.borrowShip} → {retTarget.fromShip} · 미반납 {retTarget.remain}{retTarget.unit}
+            </div>
+            <Field label={`반납 수량 (${retTarget.unit})`}>
+              <input
+                style={{ ...inputStyle, fontWeight: "bold", color: "#35D08C" }}
+                type="number" min="1" max={retTarget.remain} value={retQty} autoFocus
+                onChange={(e) => setRetQty(e.target.value)}
+              />
+            </Field>
+            <div style={{ display: "flex", gap: 8, marginTop: 16 }}>
+              <Btn variant="ghost" style={{ flex: 1 }} onClick={() => setRetTarget(null)}>취소</Btn>
+              <Btn style={{ flex: 2, background: "#35D08C", border: "1px solid #35D08C", color: "#0A1622" }} onClick={submitReturn} disabled={busy}>
+                {busy ? "처리 중..." : "반납 확정"}
+              </Btn>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {zoom && (
+        <div
+          onClick={() => setZoom(null)}
+          style={{ position: "fixed", inset: 0, zIndex: 2000, background: "rgba(0,0,0,0.88)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16, cursor: "zoom-out" }}
+        >
+          <img src={zoom} alt="확대 사진" onClick={(e) => e.stopPropagation()} style={{ maxWidth: "94vw", maxHeight: "90vh", objectFit: "contain", borderRadius: 10 }} />
+        </div>
+      )}
+    </>
+  );
+}
 function BorrowView({ items, saveItems, txs, saveTxs, notify, outFormSettings, reloadItems, reloadTxs }) {
   const shipOptions = outFormSettings?.ships || [];
   const workerOptions = outFormSettings?.workers || [];
@@ -22138,6 +22536,11 @@ function BorrowView({ items, saveItems, txs, saveTxs, notify, outFormSettings, r
   const [returnTarget, setReturnTarget] = useState(null);
   const [returnQty, setReturnQty] = useState("");
   const [returnBusy, setReturnBusy] = useState(false);
+    // 차용 등록 팝업 (원자재 / 부자재·소모자재)
+  const [rawModalOpen, setRawModalOpen] = useState(false);
+  const [subModalOpen, setSubModalOpen] = useState(false);
+  const rawBorrow = useRawBorrows();
+  const closeSubModal = () => { setCameraOn(false); setSubModalOpen(false); };
   // 카메라가 켜지면 QR을 읽어서 자재를 자동 선택
   useEffect(() => {
     if (!cameraOn) return undefined;
@@ -22310,6 +22713,7 @@ function BorrowView({ items, saveItems, txs, saveTxs, notify, outFormSettings, r
       }
       notify(`${picked.name} ${qtyNum}${picked.unit} 차용 등록 완료`, "ok");
       resetForm();
+      closeSubModal();
     } catch (e) {
       console.error(e);
       notify(`차용 등록 실패: ${e?.message || e}`, "err");
@@ -22394,10 +22798,69 @@ function BorrowView({ items, saveItems, txs, saveTxs, notify, outFormSettings, r
   return (
     <div>
       <Header title="자재 차용" subtitle="재고에서 잠시 빌려가고, 반납하면 재고로 되돌립니다" />
+            <style>{`
+        .borrow-split {
+          display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px;
+          height: calc(100vh - 340px); min-height: 420px;
+        }
+        .borrow-split > .borrow-pane { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+        .borrow-split > .borrow-pane > * { flex-shrink: 0; }
+        .borrow-split > .borrow-pane > .borrow-pane-body { flex: 1 1 0; min-height: 0; overflow-y: auto; padding-right: 4px; }
+        @media (max-width: 900px) {
+          .borrow-split { grid-template-columns: 1fr; height: auto; }
+          .borrow-split > .borrow-pane { height: 70vh; min-height: 380px; }
+        }
+      `}</style>
 
       {/* 1. 차용 등록 */}
+      {/* 1. 차용 등록 : 첫 화면 버튼 2개 */}
       <Card neon="#FB7185" style={{ padding: 18, marginBottom: 16 }}>
         <SectionLabel>1. 차용 등록</SectionLabel>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+          <button
+            type="button"
+            onClick={() => setRawModalOpen(true)}
+            style={{
+              display: "flex", flexDirection: "column", alignItems: "center", gap: 6, padding: "22px 10px", borderRadius: 12,
+              cursor: "pointer", border: "1px solid #FBBF2488", background: "#FBBF2414", color: "#FBBF24", minWidth: 0,
+            }}
+          >
+            <span style={{ fontSize: 28, lineHeight: 1 }}>🏗️</span>
+            <span style={{ fontSize: 15, fontWeight: 800 }}>원자재 차용</span>
+            <span style={{ fontSize: 11, color: "#7F97AC" }}>호선 ↔ 호선 · 직접 작성</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubModalOpen(true)}
+            style={{
+              display: "flex", flexDirection: "column", alignItems: "center", gap: 6, padding: "22px 10px", borderRadius: 12,
+              cursor: "pointer", border: "1px solid #FB718588", background: "#FB718514", color: "#FB7185", minWidth: 0,
+            }}
+          >
+            <span style={{ fontSize: 28, lineHeight: 1 }}>📦</span>
+            <span style={{ fontSize: 15, fontWeight: 800 }}>부자재 · 소모자재 차용</span>
+            <span style={{ fontSize: 11, color: "#7F97AC" }}>QR · 검색 · 재고 차감</span>
+          </button>
+        </div>
+      </Card>
+
+      {/* 부자재 · 소모자재 차용 등록 팝업 */}
+      {subModalOpen && (
+        <div
+          onClick={closeSubModal}
+          className="app-modal-overlay"
+          style={{ position: "fixed", inset: 0, background: "rgba(6,14,22,0.78)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 300, padding: 12 }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{ width: "100%", maxWidth: 560, maxHeight: "94dvh", overflowY: "auto", background: "#0F2233", border: "1px solid #FB718588", borderRadius: 14, padding: 18 }}
+          >
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
+              <div style={{ fontSize: 15, fontWeight: 800, color: "#FB7185" }}>📦 부자재 · 소모자재 차용 등록</div>
+              <button type="button" onClick={closeSubModal} aria-label="닫기" style={{ background: "none", border: "none", color: "#7F97AC", cursor: "pointer", padding: 4, display: "flex" }}>
+                <X size={20} />
+              </button>
+            </div>
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
           <div>
             <div style={{ fontSize: 13, color: "var(--text-tertiary)", fontWeight: 600, marginBottom: 6 }}>
@@ -22501,11 +22964,19 @@ function BorrowView({ items, saveItems, txs, saveTxs, notify, outFormSettings, r
             <Repeat size={17} />{submitting ? "처리 중..." : "차용 확정"}
           </Btn>
         </div>
+          </div>
+        </div>
+      )}
+
+      {/* 2. 차용 현황 : 왼쪽 원자재 / 오른쪽 부자재·소모자재 (반반) */}
+      <div className="borrow-split">
+      <Card className="borrow-pane" neon="#FBBF24" style={{ padding: 16, minWidth: 0 }}>
+        <SectionLabel>2-A. 원자재 차용 현황</SectionLabel>
+        <RawBorrowStatus list={rawBorrow.list} onSave={rawBorrow.save} onRemove={rawBorrow.remove} notify={notify} />
       </Card>
 
-      {/* 2. 차용 현황 */}
-      <Card neon="#FB7185" style={{ padding: 16 }}>
-        <SectionLabel>2. 차용 현황</SectionLabel>
+      <Card className="borrow-pane" neon="#FB7185" style={{ padding: 16, minWidth: 0 }}>
+        <SectionLabel>2-B. 부자재 · 소모자재 차용 현황</SectionLabel>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 12 }}>
           {chip("open", `차용중 (${openCount})`, "#FB7185")}
           {chip("done", "반납완료", "#35D08C")}
@@ -22521,7 +22992,7 @@ function BorrowView({ items, saveItems, txs, saveTxs, notify, outFormSettings, r
         {filteredList.length === 0 ? (
           <EmptyState icon={Repeat} text="해당하는 차용 내역이 없습니다." color="#5E86A3" />
         ) : (
-          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          <div className="borrow-pane-body" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             {filteredList.map((b) => {
               const done = b.remain <= 0;
               const overdue = !done && b.meta.dueDate && b.meta.dueDate < todayStr;
@@ -22582,6 +23053,17 @@ function BorrowView({ items, saveItems, txs, saveTxs, notify, outFormSettings, r
           </div>
         )}
       </Card>
+      </div>
+
+      {/* 원자재 차용 등록 팝업 */}
+      {rawModalOpen && (
+        <RawBorrowModal
+          shipOptions={shipOptions}
+          notify={notify}
+          onSave={rawBorrow.save}
+          onClose={() => setRawModalOpen(false)}
+        />
+      )}
 
       {/* 반납 팝업 */}
       {returnTarget && (

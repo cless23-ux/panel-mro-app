@@ -17138,9 +17138,14 @@ function InboundView({ items, saveItems, txs, saveTxs, notify, supabase, reloadI
   const [itemDropdownOpen, setItemDropdownOpen] = useState(false);
   const itemInputWrapRef = useRef(null);
 
-  const materialLabel = materialType === "raw" ? "원자재" : "부자재";
-  const materialPrefix = materialType === "raw" ? "1-" : "2-";
-  const materialItems = useMemo(() => (items || []).filter((i) => getMaterialType(i.code) === materialType), [items, materialType]);
+  const materialLabel = materialType === "raw" ? "원자재" : "부자재·소모자재";
+  const materialPrefix = materialType === "raw" ? "1-" : "2- / 4-";
+  // 부자재 화면에서는 소모자재(4-)도 함께 취급
+  const matchesMaterialType = (code) => {
+    const t = getMaterialType(code);
+    return materialType === "sub" ? (t === "sub" || t === "consumable") : t === materialType;
+  };
+  const materialItems = useMemo(() => (items || []).filter((i) => matchesMaterialType(i.code)), [items, materialType]);
   const materialItemsRef = useRef([]);
   materialItemsRef.current = materialItems;
 
@@ -17248,7 +17253,7 @@ function InboundView({ items, saveItems, txs, saveTxs, notify, supabase, reloadI
       return Number.isNaN(d.getTime()) ? 0 : d.getTime();
     };
     return (txs || [])
-      .filter((t) => t.type === "in" && getMaterialType(t.itemCode) === materialType)
+      .filter((t) => t.type === "in" && matchesMaterialType(t.itemCode))
       .sort((a, b) => parseAt(b) - parseAt(a))
       .slice(0, 15);
   }, [txs]);
@@ -17883,7 +17888,7 @@ keyCode = String(keyCode)
         setInvoiceData(null);
       } else {
         const parsedList = (data.items || [])
-          .filter((invItem) => getMaterialType(invItem.code) === materialType)
+          .filter((invItem) => matchesMaterialType(invItem.code))
           .map((invItem) => {
           const masterItem = materialItems.find((i) => i.code === invItem.code);
           const defaultQty = Number(invItem.qty) || 0;
@@ -17959,7 +17964,7 @@ keyCode = String(keyCode)
       return;
     }
 
-    if (getMaterialType(quickRegItem) !== materialType) {
+    if (!matchesMaterialType(quickRegItem)) {
       notify(`${materialLabel} 전용 화면에는 코드 ${materialPrefix} 자재만 등록할 수 있습니다.`, "err");
       return;
     }

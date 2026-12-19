@@ -1195,7 +1195,7 @@ const LAST_REQUESTER_KEY = "panel:lastRequester";
 
 function UrgentRequestButton({ item, requests, addRequest, notify, size = "normal" }) {
   const [open, setOpen] = useState(false);
-  const [requester, setRequester] = useState("");
+  const [requester, setRequester] = useState(getCurrentWorkerName);
   const [shipNo, setShipNo] = useState("");
   const [project, setProject] = useState("");
   const [requestQty, setRequestQty] = useState("");
@@ -1229,7 +1229,7 @@ function UrgentRequestButton({ item, requests, addRequest, notify, size = "norma
   const submit = async () => {
     const trimmedRequester = requester.trim();
     if (!trimmedRequester) { notify("요청자를 선택해주세요.", "err"); return; }
-    if (workerOptions.length > 0 && !workerOptions.includes(trimmedRequester)) {
+    if (workerOptions.length > 0 && !workerOptions.includes(trimmedRequester) && trimmedRequester !== getCurrentWorkerName()) {
       notify("등록되지 않은 요청자입니다. 저장된 목록에서만 선택할 수 있어요.", "err");
       return;
     }
@@ -1793,93 +1793,528 @@ function ReleaseNoteModal() {
   );
 }
 
-/* ---------------- 간단 접근 코드 게이트 ---------------- */
-const APP_ACCESS_CODE = "a1234"; // ← 원하는 비밀번호로 바꾸세요
-const ACCESS_GATE_KEY = "panel:accessGranted";
+/* ---------------- 작업자 ID 로그인 (+ 관리자 로그인 / 로그인 없이 입장 / 잠금) ---------------- */
+const MASTER_LOGIN_ID = "cless24"; // ← 관리자 ID (꼭 다른 값으로 바꾸세요)
+const WORKER_ID_KEY = "panel:workerId";
+const WORKER_NAME_KEY = "panel:workerName";
+const ADMIN_FLAG_KEY = "panel:isAdmin";    // 이 기기가 관리자로 로그인된 상태면 "1"
+const GUEST_KEY = "panel:guestMode";       // 이 기기가 '로그인 없이 입장'을 쓰는 중이면 "1"
+const WORKER_PREFIX = "worker:";           // ship_issue_admin 테이블의 key = worker:<ID>
+const GUEST_LOCK_KEY = "cfg:guestlock";    // 로그인 없는 입장 잠금
+const ADMIN_PW_KEY = "cfg:adminpw";        // 관리자 비밀번호(암호화되어 저장)
+
+function getCurrentWorkerName() {
+  try { return localStorage.getItem(WORKER_NAME_KEY) || ""; } catch { return ""; }
+}
+function isAdminSession() {
+  try { return localStorage.getItem(ADMIN_FLAG_KEY) === "1"; } catch { return false; }
+}
+function normWorkerId(v) {
+  return String(v || "").trim().toUpperCase().replace(/\s+/g, "");
+}
+function genWorkerId() {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 헷갈리는 글자(0,O,1,I) 제외
+  const arr = new Uint32Array(6);
+  crypto.getRandomValues(arr);
+  return "W" + Array.from(arr, (n) => chars[n % chars.length]).join("");
+}
+async function fetchWorkerAccount(id) {
+  if (!supabase) return null;
+  const { data, error } = await supabase
+    .from("ship_issue_admin").select("value").eq("key", `${WORKER_PREFIX}${id}`).maybeSingle();
+  if (error) throw error;
+  if (!data) return null;
+  try { return JSON.parse(data.value); } catch { return null; }
+}
+async function saveWorkerAccount(id, rec) {
+  const { error } = await supabase
+    .from("ship_issue_admin")
+    .upsert({ key: `${WORKER_PREFIX}${id}`, value: JSON.stringify(rec), updated_at: new Date().toISOString() }, { onConflict: "key" });
+  if (error) throw error;
+}
+// 로그인 확인 (관리자 ID는 처음 쓸 때 자동으로 계정 기록이 만들어짐)
+async function loginLookup(id) {
+  let rec = await fetchWorkerAccount(id);
+  if (!rec && id === normWorkerId(MASTER_LOGIN_ID)) {
+    rec = { name: "", memo: "관리자", active: true, createdAt: nowStr() };
+    await saveWorkerAccount(id, rec);
+  }
+  return rec;
+}
+
+/* ----- 관리자 비밀번호 ----- */
+async function sha256Hex(text) {
+  const raw = `mroadmin:${String(text)}`;
+  try {
+    const buf = await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw));
+    return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
+  } catch {
+    return `plain:${raw}`; // 암호화 기능이 없는 환경 대비
+  }
+}
+// "" = 아직 비밀번호를 안 만듦 / null = 서버 확인 실패
+async function fetchAdminPwHash() {
+  if (!supabase) return null;
+  try {
+    const { data, error } = await supabase.from("ship_issue_admin").select("value").eq("key", ADMIN_PW_KEY).maybeSingle();
+    if (error) throw error;
+    if (!data || !data.value) return "";
+    try { return JSON.parse(data.value).hash || ""; } catch { return ""; }
+  } catch (e) {
+    console.warn("관리자 비밀번호 조회 실패:", e);
+    return null;
+  }
+}
+async function saveAdminPwHash(hash) {
+  const { error } = await supabase
+    .from("ship_issue_admin")
+    .upsert({ key: ADMIN_PW_KEY, value: JSON.stringify({ hash, at: nowStr() }), updated_at: new Date().toISOString() }, { onConflict: "key" });
+  if (error) throw error;
+}
+
+/* ----- 로그인 없이 입장 잠금 ----- */
+async function fetchGuestLocked() {
+  if (!supabase) return false;
+  const { data, error } = await supabase
+    .from("ship_issue_admin").select("value").eq("key", GUEST_LOCK_KEY).maybeSingle();
+  if (error) throw error;
+  if (!data) return false;
+  try { return !!JSON.parse(data.value).locked; } catch { return false; }
+}
+async function saveGuestLocked(locked) {
+  const { error } = await supabase
+    .from("ship_issue_admin")
+    .upsert({ key: GUEST_LOCK_KEY, value: JSON.stringify({ locked: !!locked, at: nowStr() }), updated_at: new Date().toISOString() }, { onConflict: "key" });
+  if (error) throw error;
+}
+
+function forgetThisDevice() {
+  try {
+    localStorage.removeItem(WORKER_ID_KEY);
+    localStorage.removeItem(WORKER_NAME_KEY);
+    localStorage.removeItem(GUEST_KEY);
+    localStorage.removeItem(ADMIN_FLAG_KEY);
+  } catch {}
+}
+async function changeWorkerName() {
+  const id = (() => { try { return localStorage.getItem(WORKER_ID_KEY) || ""; } catch { return ""; } })();
+  const cur = getCurrentWorkerName();
+  const input = window.prompt("변경할 이름을 입력하세요. (2~12자)", cur);
+  const name = String(input || "").trim();
+  if (!name || name === cur) return;
+  if (name.length < 2 || name.length > 12) { alert("이름은 2~12자로 입력해주세요."); return; }
+  try {
+    const rec = (await fetchWorkerAccount(id)) || { active: true, createdAt: nowStr() };
+    await saveWorkerAccount(id, { ...rec, name, nameSetAt: nowStr() });
+    localStorage.setItem(WORKER_NAME_KEY, name);
+    window.location.reload(); // 화면 전체에 새 이름 적용
+  } catch (e) {
+    console.error(e);
+    alert("이름 변경에 실패했습니다. 잠시 후 다시 시도해주세요.");
+  }
+}
+function logoutWorker() {
+  if (!window.confirm("이 기기에서 로그아웃할까요?\n다시 들어오려면 로그인해야 합니다.")) return;
+  forgetThisDevice();
+  window.location.reload();
+}
+function goToLogin() {
+  forgetThisDevice();
+  window.location.reload();
+}
+
+/* 관리자 비밀번호 변경 창 */
+function AdminPwChangeModal({ onClose }) {
+  const [cur, setCur] = useState("");
+  const [pw1, setPw1] = useState("");
+  const [pw2, setPw2] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const submit = async () => {
+    setErr("");
+    if (pw1.length < 4) { setErr("새 비밀번호는 4자 이상으로 입력해주세요."); return; }
+    if (pw1 !== pw2) { setErr("새 비밀번호를 두 번 다르게 입력했습니다."); return; }
+    setBusy(true);
+    try {
+      const h = await fetchAdminPwHash();
+      if (h === null) { setErr("서버에서 비밀번호를 확인하지 못했습니다."); return; }
+      if (h && (await sha256Hex(cur)) !== h) { setErr("현재 비밀번호가 올바르지 않습니다."); return; }
+      await saveAdminPwHash(await sha256Hex(pw1));
+      alert("관리자 비밀번호가 변경되었습니다.");
+      onClose();
+    } catch (e) {
+      console.error(e);
+      setErr("비밀번호 저장에 실패했습니다.");
+    } finally { setBusy(false); }
+  };
+
+  const field = { background: "#0B1C2C", border: "1px solid #26445F", borderRadius: 8, color: "#E7EEF5", padding: "11px 14px", fontSize: 14, outline: "none", width: "100%", boxSizing: "border-box", marginBottom: 8 };
+  return (
+    <div onClick={onClose} style={{ position: "fixed", inset: 0, background: "rgba(6,14,22,0.78)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 100001, padding: 16 }}>
+      <div onClick={(e) => e.stopPropagation()} style={{ width: "100%", maxWidth: 340, background: "#0F2233", border: "1px solid #F5A62388", borderRadius: 14, padding: 20 }}>
+        <div style={{ fontSize: 15, fontWeight: 800, color: "#F5A623", marginBottom: 12 }}>🔑 관리자 비밀번호 변경</div>
+        <input type="password" style={field} placeholder="현재 비밀번호" value={cur} onChange={(e) => { setCur(e.target.value); setErr(""); }} autoFocus />
+        <input type="password" style={field} placeholder="새 비밀번호 (4자 이상)" value={pw1} onChange={(e) => { setPw1(e.target.value); setErr(""); }} />
+        <input type="password" style={field} placeholder="새 비밀번호 한 번 더" value={pw2} onChange={(e) => { setPw2(e.target.value); setErr(""); }} onKeyDown={(e) => e.key === "Enter" && !busy && submit()} />
+        {err && <div style={{ color: "#EF5350", fontSize: 12, marginBottom: 8 }}>{err}</div>}
+        <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
+          <button type="button" onClick={onClose} style={{ flex: 1, padding: "10px", borderRadius: 8, border: "1px solid #274460", background: "transparent", color: "#9FB4C7", cursor: "pointer" }}>취소</button>
+          <button type="button" onClick={submit} disabled={busy} style={{ flex: 2, padding: "10px", borderRadius: 8, border: "1px solid #F5A623", background: "#F5A623", color: "#0A1622", fontWeight: 700, cursor: busy ? "wait" : "pointer" }}>{busy ? "저장 중..." : "변경"}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* 사이드바 / 모바일 메뉴에 표시되는 내 이름 + 버튼들 */
+function WorkerBadge() {
+  const [pwOpen, setPwOpen] = useState(false);
+  const name = getCurrentWorkerName();
+  const admin = isAdminSession();
+  const isGuest = !name && !admin;
+  const btn = {
+    padding: "4px 9px", borderRadius: 6, fontSize: 11, fontWeight: 700, cursor: "pointer",
+    border: "1px solid var(--border-subtle)", background: "var(--bg-subtle)", color: "var(--text-secondary)",
+  };
+  return (
+    <div style={{
+      display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", padding: "9px 12px",
+      border: "1px solid var(--border-card)", borderRadius: 8, background: "var(--bg-card-flat)",
+    }}>
+      <span style={{ fontSize: 13, fontWeight: 800, color: "var(--text-primary)", marginRight: "auto" }}>
+        {admin ? "🛡 " : "👤 "}{isGuest ? "로그인 안 함 (기존 방식)" : (name || "관리자")}
+      </span>
+      {isGuest ? (
+        <button type="button" style={{ ...btn, color: "#38BDF8" }} onClick={goToLogin}>ID로 로그인</button>
+      ) : (
+        <>
+          <button type="button" style={btn} onClick={changeWorkerName}>이름변경</button>
+          {admin && <button type="button" style={{ ...btn, color: "#F5A623" }} onClick={() => setPwOpen(true)}>비번변경</button>}
+          <button type="button" style={{ ...btn, color: "#EF5350" }} onClick={logoutWorker}>로그아웃</button>
+        </>
+      )}
+      {pwOpen && <AdminPwChangeModal onClose={() => setPwOpen(false)} />}
+    </div>
+  );
+}
 
 function AccessGate({ children }) {
-  const [granted, setGranted] = useState(() => {
-    try { return localStorage.getItem(ACCESS_GATE_KEY) === "1"; } catch { return false; }
-  });
+  const [step, setStep] = useState("checking"); // checking | login | adminSet | name | ok
+  const isPC = typeof window !== "undefined" && window.innerWidth > 768; // PC에서는 작업자 ID 로그인을 숨김
+  const [mode, setMode] = useState(isPC ? "admin" : "worker");
+  const [loginId, setLoginId] = useState("");
   const [input, setInput] = useState("");
+  const [adminId, setAdminId] = useState("");
+  const [adminPw, setAdminPw] = useState("");
+  const [adminPw2, setAdminPw2] = useState("");
+  const [nameInput, setNameInput] = useState("");
   const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [guestLocked, setGuestLocked] = useState(false);
 
-  if (granted) return children;
+  const masterId = normWorkerId(MASTER_LOGIN_ID);
 
-  const submit = () => {
-    if (input.trim() === APP_ACCESS_CODE) {
-      try { localStorage.setItem(ACCESS_GATE_KEY, "1"); } catch {}
-      setGranted(true);
+  const enter = (id, rec, asAdmin = false) => {
+    try {
+      localStorage.setItem(WORKER_ID_KEY, id);
+      localStorage.removeItem(GUEST_KEY);
+      if (asAdmin) localStorage.setItem(ADMIN_FLAG_KEY, "1");
+      else localStorage.removeItem(ADMIN_FLAG_KEY);
+    } catch {}
+    setLoginId(id);
+    if (String(rec.name || "").trim()) {
+      try { localStorage.setItem(WORKER_NAME_KEY, rec.name); } catch {}
+      setStep("ok");
     } else {
-      setErr("코드가 올바르지 않습니다.");
+      setStep("name"); // 최초 로그인: 이름 설정
     }
   };
 
+  // 로그인 없이 입장 (이름 없음 → 불출자 칸은 기존처럼 직접 선택)
+  const enterGuest = () => {
+    try {
+      localStorage.setItem(GUEST_KEY, "1");
+      localStorage.removeItem(WORKER_ID_KEY);
+      localStorage.removeItem(WORKER_NAME_KEY);
+      localStorage.removeItem(ADMIN_FLAG_KEY);
+    } catch {}
+    setStep("ok");
+  };
+
+  // 관리자 로그인 마무리 (계정 기록 확인 → 입장)
+  const finishAdmin = async () => {
+    const rec = await loginLookup(masterId);
+    enter(masterId, { ...rec, active: true }, true);
+  };
+
+  // 앱을 열 때: 잠금 확인 → 저장된 로그인 유지 / 로그인 없이 입장 유지
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      let locked = false;
+      try { locked = await fetchGuestLocked(); } catch {} // 서버 연결이 안 되면 잠기지 않은 것으로 처리
+      if (!alive) return;
+      setGuestLocked(locked);
+
+      let id = "";
+      let isGuest = false;
+      try {
+        id = localStorage.getItem(WORKER_ID_KEY) || "";
+        isGuest = localStorage.getItem(GUEST_KEY) === "1";
+      } catch {}
+
+      if (!id) {
+        if (isGuest && !locked) { setStep("ok"); return; }
+        if (isGuest && locked) {
+          try { localStorage.removeItem(GUEST_KEY); } catch {}
+          setErr("로그인 없이 입장이 중지되었습니다. 작업자 ID로 로그인해주세요.");
+        }
+        setStep("login");
+        return;
+      }
+
+      // 관리자 ID는 '관리자 로그인'을 거친 기기만 자동 로그인
+      if (id === masterId && !isAdminSession()) {
+        forgetThisDevice();
+        setErr("관리자는 '관리자 로그인'으로 들어와주세요.");
+        setStep("login");
+        return;
+      }
+
+      try {
+        const rec = await loginLookup(id);
+        if (!alive) return;
+        const isMaster = id === masterId;
+        if (!rec || (rec.active === false && !isMaster)) {
+          forgetThisDevice();
+          setErr("사용이 중지되었거나 삭제된 ID입니다. 관리자에게 문의하세요.");
+          setStep("login");
+          return;
+        }
+        enter(id, rec, isMaster);
+      } catch {
+        // 서버 연결이 안 될 때: 이전에 로그인한 기기면 그대로 입장
+        if (alive) setStep(getCurrentWorkerName() || isAdminSession() ? "ok" : "login");
+      }
+    })();
+    return () => { alive = false; };
+  }, []);
+
+  const submitLogin = async () => {
+    const id = normWorkerId(input);
+    if (!id) { setErr("ID를 입력해주세요."); return; }
+    if (id === masterId) { setErr("관리자는 아래 '관리자 로그인'을 이용해주세요."); return; }
+    setBusy(true); setErr("");
+    try {
+      const rec = await loginLookup(id);
+      if (!rec) setErr("등록되지 않은 ID입니다.");
+      else if (rec.active === false) setErr("사용이 중지된 ID입니다. 관리자에게 문의하세요.");
+      else enter(id, rec, false);
+    } catch (e) {
+      console.error(e);
+      setErr("서버에 연결하지 못했습니다. 잠시 후 다시 시도해주세요.");
+    } finally { setBusy(false); }
+  };
+
+  const submitAdmin = async () => {
+    if (normWorkerId(adminId) !== masterId) { setErr("관리자 ID가 올바르지 않습니다."); return; }
+    setBusy(true); setErr("");
+    try {
+      const h = await fetchAdminPwHash();
+      if (h === null) { setErr("서버에서 비밀번호를 확인하지 못했습니다. 잠시 후 다시 시도해주세요."); return; }
+      if (!h) { // 아직 비밀번호가 없음 → 만들기 화면
+        setAdminPw(""); setAdminPw2("");
+        setStep("adminSet");
+        return;
+      }
+      if ((await sha256Hex(adminPw)) !== h) { setErr("비밀번호가 올바르지 않습니다."); return; }
+      await finishAdmin();
+    } catch (e) {
+      console.error(e);
+      setErr("로그인 중 오류가 발생했습니다.");
+    } finally { setBusy(false); }
+  };
+
+  const saveAdminPw = async () => {
+    if (adminPw.length < 4) { setErr("비밀번호는 4자 이상으로 입력해주세요."); return; }
+    if (adminPw !== adminPw2) { setErr("두 번 입력한 비밀번호가 다릅니다."); return; }
+    setBusy(true); setErr("");
+    try {
+      await saveAdminPwHash(await sha256Hex(adminPw));
+      await finishAdmin();
+    } catch (e) {
+      console.error(e);
+      setErr("비밀번호 저장에 실패했습니다.");
+    } finally { setBusy(false); }
+  };
+
+  const submitName = async () => {
+    const name = nameInput.trim();
+    if (name.length < 2 || name.length > 12) { setErr("이름은 2~12자로 입력해주세요."); return; }
+    setBusy(true); setErr("");
+    try {
+      const rec = (await fetchWorkerAccount(loginId)) || { active: true, createdAt: nowStr() };
+      await saveWorkerAccount(loginId, { ...rec, name, nameSetAt: nowStr() });
+      try { localStorage.setItem(WORKER_NAME_KEY, name); } catch {}
+      setStep("ok");
+    } catch (e) {
+      console.error(e);
+      setErr("이름 저장에 실패했습니다. 잠시 후 다시 시도해주세요.");
+    } finally { setBusy(false); }
+  };
+
+  if (step === "ok") return children;
+
+  const wrap = {
+    position: "fixed", inset: 0, background: "#0A1622", display: "flex",
+    alignItems: "center", justifyContent: "center", zIndex: 99999, padding: 20,
+    fontFamily: "Inter, -apple-system, sans-serif",
+  };
+  const box = { width: "100%", maxWidth: 330, background: "#0F2233", border: "1px solid #274460", borderRadius: 14, padding: 24, textAlign: "center" };
+  const field = { background: "#0B1C2C", border: "1px solid #26445F", borderRadius: 8, color: "#E7EEF5", padding: "12px 14px", fontSize: 15, outline: "none", width: "100%", textAlign: "center", marginBottom: 10, boxSizing: "border-box" };
+  const okBtn = { width: "100%", background: "#F5A623", color: "#0A1622", border: "1px solid #F5A623", fontWeight: 700, fontSize: 14, padding: "12px 20px", borderRadius: 8, cursor: busy ? "wait" : "pointer", opacity: busy ? 0.6 : 1 };
+  const linkBtn = { background: "none", border: "none", color: "#7F97AC", fontSize: 12, cursor: "pointer", textDecoration: "underline", padding: 4 };
+
+  if (step === "checking") {
+    return <div style={wrap}><div style={{ color: "#7F97AC", fontSize: 13 }}>로그인 확인 중...</div></div>;
+  }
+
   return (
-    <>
-      <style>{`        :root, .app-container {
-          --bg-page: #0A1622;
-          --bg-card-grad: linear-gradient(180deg, #122A3F 0%, #0F2233 100%);
-          --bg-card-flat: #0F2233;
-          --border-card: #1F3B54;
-          --bg-input: #0B1C2C;
-          --border-input: #26445F;
-          --bg-subtle: #16324A;
-          --border-subtle: #274460;
-          --text-primary: #E7EEF5;
-          --text-secondary: #C9DAE8;
-          --text-tertiary: #9FB4C7;
-          --text-muted: #7F97AC;
-          --text-faint: #5E86A3;
-          --border-sidebar: #16293C;
-          --table-hover: #0F2030;
-        }
-        .app-container.light-mode {
-          --bg-page: #F3F6FA;
-          --bg-card-grad: #FFFFFF;
-          --bg-card-flat: #FFFFFF;
-          --border-card: #E1E8F0;
-          --bg-input: #F7F9FC;
-          --border-input: #CBD5E1;
-          --bg-subtle: #EDF1F7;
-          --border-subtle: #DCE3EC;
-          --text-primary: #1E293B;
-          --text-secondary: #334155;
-          --text-tertiary: #55627A;
-          --text-muted: #7C8AA0;
-          --text-faint: #94A3B8;
-          --border-sidebar: #E2E8F0;
-          --table-hover: #EEF2F7;
-        }
-        .access-gate-box * { box-sizing: border-box; }
-      `}</style>
-      <div className="access-gate-box" style={{
-        position: "fixed", inset: 0, background: "#0A1622", display: "flex",
-        alignItems: "center", justifyContent: "center", zIndex: 99999, padding: 20,
-        fontFamily: "Inter, -apple-system, sans-serif",
-      }}>
-        <div style={{ width: "100%", maxWidth: 320, background: "#0F2233", border: "1px solid #274460", borderRadius: 14, padding: 24, textAlign: "center" }}>
-          <div style={{ fontSize: 16, fontWeight: 700, color: "#E7EEF5", marginBottom: 4 }}>선박 생산부 부자재 관리</div>
-          <div style={{ fontSize: 12, color: "#7F97AC", marginBottom: 16 }}>접속 코드를 입력하세요</div>
-          <input
-            type="password"
-            value={input}
-            onChange={(e) => { setInput(e.target.value); setErr(""); }}
-            onKeyDown={(e) => e.key === "Enter" && submit()}
-            style={{ background: "#0B1C2C", border: "1px solid #26445F", borderRadius: 8, color: "#E7EEF5", padding: "12px 14px", fontSize: 14, outline: "none", width: "100%", textAlign: "center", marginBottom: 10 }}
-            placeholder="접속 코드"
-            autoFocus
-          />
-          {err && <div style={{ color: "#EF5350", fontSize: 12, marginBottom: 10 }}>{err}</div>}
-          <button
-            onClick={submit}
-            style={{ width: "100%", background: "#F5A623", color: "#0A1622", border: "1px solid #F5A623", fontWeight: 600, fontSize: 14, padding: "12px 20px", borderRadius: 8, cursor: "pointer" }}
-          >
-            입장
-          </button>
-        </div>
+    <div style={wrap}>
+      <div style={box}>
+        <div style={{ fontSize: 16, fontWeight: 700, color: "#E7EEF5", marginBottom: 4 }}>선박 생산부 부자재 관리</div>
+
+        {step === "login" && mode === "worker" && (
+          <>
+            <div style={{ fontSize: 12, color: "#7F97AC", marginBottom: 16 }}>배포받은 작업자 ID를 입력하세요</div>
+            <input
+              value={input}
+              onChange={(e) => { setInput(e.target.value); setErr(""); }}
+              onKeyDown={(e) => e.key === "Enter" && !busy && submitLogin()}
+              style={{ ...field, letterSpacing: 2, textTransform: "uppercase" }}
+              placeholder="작업자 ID"
+              autoCapitalize="characters"
+              autoComplete="off"
+              autoFocus
+            />
+            {err && <div style={{ color: "#EF5350", fontSize: 12, marginBottom: 10 }}>{err}</div>}
+            <button onClick={submitLogin} disabled={busy} style={okBtn}>{busy ? "확인 중..." : "로그인"}</button>
+            <div style={{ fontSize: 11, color: "#5E86A3", marginTop: 12 }}>한 번 로그인하면 이 기기에서는 자동으로 들어옵니다</div>
+
+            {guestLocked ? (
+              <div style={{ fontSize: 11, color: "#7F97AC", marginTop: 14, paddingTop: 12, borderTop: "1px solid #1F3B54" }}>
+                🔒 현재 로그인 없이 입장은 막혀 있습니다
+              </div>
+            ) : (
+              <div style={{ marginTop: 14, paddingTop: 14, borderTop: "1px solid #1F3B54" }}>
+                <button
+                  onClick={enterGuest}
+                  disabled={busy}
+                  style={{ width: "100%", background: "transparent", color: "#9FB4C7", border: "1px solid #274460", fontWeight: 600, fontSize: 13, padding: "10px 16px", borderRadius: 8, cursor: "pointer" }}
+                >
+                  로그인 없이 입장 (기존 방식)
+                </button>
+              </div>
+            )}
+            <div style={{ marginTop: 10 }}>
+              <button style={linkBtn} onClick={() => { setMode("admin"); setErr(""); }}>🛡 관리자 로그인</button>
+            </div>
+          </>
+        )}
+
+        {step === "login" && mode === "admin" && (
+          <>
+            <div style={{ fontSize: 12, color: "#F5A623", marginBottom: 16, fontWeight: 700 }}>🛡 관리자 로그인</div>
+            <input
+              value={adminId}
+              onChange={(e) => { setAdminId(e.target.value); setErr(""); }}
+              style={{ ...field, letterSpacing: 1, textTransform: "uppercase" }}
+              placeholder="관리자 ID"
+              autoCapitalize="characters"
+              autoComplete="off"
+              autoFocus
+            />
+            <input
+              type="password"
+              value={adminPw}
+              onChange={(e) => { setAdminPw(e.target.value); setErr(""); }}
+              onKeyDown={(e) => e.key === "Enter" && !busy && submitAdmin()}
+              style={field}
+              placeholder="비밀번호"
+            />
+            {err && <div style={{ color: "#EF5350", fontSize: 12, marginBottom: 10 }}>{err}</div>}
+            <button onClick={submitAdmin} disabled={busy} style={okBtn}>{busy ? "확인 중..." : "관리자 로그인"}</button>
+            <div style={{ fontSize: 11, color: "#5E86A3", marginTop: 12 }}>처음이면 관리자 ID 입력 후 비밀번호를 만들게 됩니다</div>
+            {guestLocked ? (
+              <div style={{ fontSize: 11, color: "#7F97AC", marginTop: 14, paddingTop: 12, borderTop: "1px solid #1F3B54" }}>
+                🔒 현재 로그인 없이 입장은 막혀 있습니다
+              </div>
+            ) : isPC ? (
+              <div style={{ marginTop: 14, paddingTop: 14, borderTop: "1px solid #1F3B54" }}>
+                <button
+                  onClick={enterGuest}
+                  disabled={busy}
+                  style={{ width: "100%", background: "transparent", color: "#9FB4C7", border: "1px solid #274460", fontWeight: 600, fontSize: 13, padding: "10px 16px", borderRadius: 8, cursor: "pointer" }}
+                >
+                  로그인 없이 입장 (기존 방식)
+                </button>
+              </div>
+            ) : null}
+            {!isPC && (
+              <div style={{ marginTop: 10 }}>
+                <button style={linkBtn} onClick={() => { setMode("worker"); setErr(""); }}>← 작업자 로그인으로</button>
+              </div>
+            )}
+          </>
+        )}
+
+        {step === "adminSet" && (
+          <>
+            <div style={{ fontSize: 12, color: "#F5A623", marginBottom: 6, fontWeight: 700 }}>🔑 관리자 비밀번호 만들기</div>
+            <div style={{ fontSize: 11.5, color: "#7F97AC", marginBottom: 14, lineHeight: 1.5 }}>처음 한 번만 정하면 됩니다.<br />이후 관리자 로그인에 사용합니다.</div>
+            <input
+              type="password"
+              value={adminPw}
+              onChange={(e) => { setAdminPw(e.target.value); setErr(""); }}
+              style={field}
+              placeholder="새 비밀번호 (4자 이상)"
+              autoFocus
+            />
+            <input
+              type="password"
+              value={adminPw2}
+              onChange={(e) => { setAdminPw2(e.target.value); setErr(""); }}
+              onKeyDown={(e) => e.key === "Enter" && !busy && saveAdminPw()}
+              style={field}
+              placeholder="한 번 더 입력"
+            />
+            {err && <div style={{ color: "#EF5350", fontSize: 12, marginBottom: 10 }}>{err}</div>}
+            <button onClick={saveAdminPw} disabled={busy} style={okBtn}>{busy ? "저장 중..." : "비밀번호 저장하고 로그인"}</button>
+            <div style={{ marginTop: 10 }}>
+              <button style={linkBtn} onClick={() => { setStep("login"); setErr(""); }}>← 돌아가기</button>
+            </div>
+          </>
+        )}
+
+        {step === "name" && (
+          <>
+            <div style={{ fontSize: 12, color: "#7F97AC", marginBottom: 16 }}>처음 오셨네요! 사용할 이름을 정해주세요<br />(불출자 칸에 자동으로 입력됩니다)</div>
+            <input
+              value={nameInput}
+              onChange={(e) => { setNameInput(e.target.value); setErr(""); }}
+              onKeyDown={(e) => e.key === "Enter" && !busy && submitName()}
+              style={field}
+              placeholder="예: 홍길동"
+              maxLength={12}
+              autoFocus
+            />
+            {err && <div style={{ color: "#EF5350", fontSize: 12, marginBottom: 10 }}>{err}</div>}
+            <button onClick={submitName} disabled={busy} style={okBtn}>{busy ? "저장 중..." : "이름 저장하고 시작"}</button>
+          </>
+        )}
       </div>
-    </>
+    </div>
   );
 }
 
@@ -4164,7 +4599,7 @@ function AppInner() {
           <span style={{ fontSize: 10, opacity: 0.7 }}>전환</span>
         </button>
         )}
-
+        <WorkerBadge />
                 <nav className="sidebar-nav" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
           {NAV.filter((n) => !n.mobileTopOnly && (n.id === "settings" || !hiddenNavIds.includes(n.id))).map((n) => {
             const active = tab === n.id;
@@ -4268,6 +4703,7 @@ function AppInner() {
               boxShadow: "0 14px 36px rgba(0,0,0,0.35)",
             }}
           >
+                        <div style={{ padding: 8 }}><WorkerBadge /></div>
             {[
               { id: "progress", label: "공정률 관리", Icon: ClipboardList },
               { id: "shipIssue", label: "호선 불출관리", Icon: Anchor },
@@ -6615,10 +7051,7 @@ const filteredTotalText = useMemo(() => {
   /* ---- 그래프: 자재별 막대 하나만 사용 ---- */
   const chartMode = "material";
   const PIE_COLORS = ["#38BDF8", "#F5A623", "#35D08C", "#A78BFA", "#F472B6", "#FBBF24", "#22D3EE", "#EF5350"];
-  const changeChartMode = (id) => {
-    setChartMode(id);
-    try { localStorage.setItem(CHART_MODE_KEY, id); } catch {}
-  };
+
 
   // 기간 · 프로젝트 조건에 맞는 출고 기록 (모든 호선, 원복건 제외)
   const periodOuts = useMemo(() => {
@@ -9322,7 +9755,7 @@ const filteredTotalText = useMemo(() => {
                 type="button"
                 disabled={!canDelete}
                 style={menuBtn(canDelete, "#FF8A80")}
-                oonClick={() => { if (!canDelete) return; setFolderMenu(null); requireAdmin(() => deleteProgFolder(f)); }}
+                onClick={() => { if (!canDelete) return; setFolderMenu(null); requireAdmin(() => deleteProgFolder(f)); }}
               >
                 🗑 폴더 삭제
               </button>
@@ -9641,7 +10074,7 @@ function OutForm({
   
   // 소모자재 출고 전용 입력값 (불출자 + 수량만)
   const [consQty, setConsQty] = useState("");
-  const [consWorker, setConsWorker] = useState("");
+  const [consWorker, setConsWorker] = useState(getCurrentWorkerName);
   const [consSubmitting, setConsSubmitting] = useState(false);
   useEffect(() => { setConsQty(""); }, [found]);
 
@@ -9656,21 +10089,22 @@ function OutForm({
 
     /* 내 최근기록 모드일 때만 가장 최근 값이 즉시 입력창에 채워지고,
      공유 목록 모드로 전환하면 입력창은 초기화됩니다. */
-    useEffect(() => {
+  useEffect(() => {
+    const me = getCurrentWorkerName();
     if (outInputMode === "local") {
       setShipNo(outLocalHistory.ship[0] || "");
       setProject(outLocalHistory.project[0] || "");
-      setWorker(outLocalHistory.worker[0] || "");
+      setWorker(me || outLocalHistory.worker[0] || "");
       setReturnShipNo(outLocalHistory.ship[0] || "");
       setReturnProject(outLocalHistory.project[0] || "");
-      setReturnWorker(outLocalHistory.worker[0] || "");
+      setReturnWorker(me || outLocalHistory.worker[0] || "");
     } else {
       setShipNo("");
       setProject("");
-      setWorker("");
+      setWorker(me);
       setReturnShipNo("");
       setReturnProject("");
-      setReturnWorker("");
+      setReturnWorker(me);
     }
   }, [outInputMode, found, txMode]);
 
@@ -11734,7 +12168,7 @@ function ReturnView({ items, saveItems, txs, saveTxs, notify, outFormSettings, o
                   <AutocompleteInput value={manualShip} onChange={setManualShip} options={shipOptions} placeholder="예: H-2024" />
                 </Field>
                 <Field label="프로젝트 (선택)">
-                  <Select value={manualProject || projectOptions[0] || ""} onChange={(e) => setManualProject(e.target.value)} options={projectOptions.length ? projectOptions : ["-"]} />
+                  <Select value={manualProject} onChange={(e) => setManualProject(e.target.value)} options={["", ...projectOptions]} />
                 </Field>
               </div>
 
@@ -11994,7 +12428,7 @@ function StockIssueModal({ item: itemProp, outFormSettings, notify, reloadItems,
   const [ship, setShip] = useState(isLocalMode ? (history.ship[0] || "") : "");
   const [project, setProject] = useState(isLocalMode ? (history.project[0] || "") : "");
   const [qty, setQty] = useState("");
-  const [worker, setWorker] = useState((isLocalMode || isConsumable) ? (history.worker[0] || "") : "");
+  const [worker, setWorker] = useState(getCurrentWorkerName() || ((isLocalMode || isConsumable) ? (history.worker[0] || "") : ""));
   const [submitting, setSubmitting] = useState(false);
   const [photoZoom, setPhotoZoom] = useState(false);
     // 발주 진행중 알림 (소모자재 · 작업자 확인용)
@@ -12582,7 +13016,7 @@ function StockReturnModal({ item, outFormSettings, notify, reloadItems, reloadTx
   const [project, setProject] = useState(isLocalMode ? (history.project[0] || "") : "");
   const [qty, setQty] = useState("");
   const [reason, setReason] = useState(RETURN_REASONS[0]);
-  const [worker, setWorker] = useState(isLocalMode ? (history.worker[0] || "") : "");
+  const [worker, setWorker] = useState(getCurrentWorkerName() || (isLocalMode ? (history.worker[0] || "") : ""));
   const [note, setNote] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
@@ -12713,7 +13147,7 @@ function StockBorrowModal({ item, outFormSettings, notify, reloadItems, reloadTx
   const borrowerOptions = Array.from(new Set([...history.worker, ...workerOptions]));
 
   const [qty, setQty] = useState("");
-  const [borrower, setBorrower] = useState("");
+  const [borrower, setBorrower] = useState(getCurrentWorkerName);
   const [dueDate, setDueDate] = useState("");
   const [note, setNote] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -12819,7 +13253,7 @@ function StockInboundModal({ item, outFormSettings, notify, reloadItems, reloadT
   const isRaw = getMaterialType(item.code) === "raw"; // 원자재는 호선 필수
 
   const [qty, setQty] = useState("");
-  const [worker, setWorker] = useState(history.worker[0] || "");
+  const [worker, setWorker] = useState(getCurrentWorkerName() || history.worker[0] || "");
   const [ship, setShip] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
@@ -17105,7 +17539,7 @@ function RawMaterialInboundView({ items, saveItems, txs, saveTxs, notify, supaba
 function InboundView({ items, saveItems, txs, saveTxs, notify, supabase, reloadItems, reloadTxs, materialType = "sub", rawMode = "all" }) {
   const [selectedCode, setSelectedCode] = useState("");
   const [qty, setQty] = useState(1);
-  const [person, setPerson] = useState("");
+  const [person, setPerson] = useState(getCurrentWorkerName);
   const [manualShip, setManualShip] = useState("");
 
   const [useCamera, setUseCamera] = useState(false);
@@ -17120,7 +17554,7 @@ function InboundView({ items, saveItems, txs, saveTxs, notify, supabase, reloadI
   const [ocrPreview, setOcrPreview] = useState("");
  const { stats: ocrUsage, addUsage: addOcrUsageToSupabase } = useOcrUsageStats();
   const ocrFileRef = useRef(null);
-  const [invoicePerson, setInvoicePerson] = useState("");
+  const [invoicePerson, setInvoicePerson] = useState(getCurrentWorkerName);
   const [invoiceShip, setInvoiceShip] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -19371,7 +19805,7 @@ function ShipIssueQuickOutModal({
   const { history, addToHistory } = useOutLocalHistory();
   const [project, setProject] = useState(defaultProject || "");
   const [qty, setQty] = useState("");
-  const [worker, setWorker] = useState(history.worker[0] || "");
+  const [worker, setWorker] = useState(getCurrentWorkerName() || history.worker[0] || "");
   const [submitting, setSubmitting] = useState(false);
 
   const projectList = (projectOptions || []).filter((p) => p !== "전체");
@@ -19519,7 +19953,7 @@ function ShipIssueQuickReturnModal({
   const { history, addToHistory } = useOutLocalHistory();
   const [project, setProject] = useState(defaultProject || "");
   const [qty, setQty] = useState("");
-  const [worker, setWorker] = useState(history.worker[0] || "");
+  const [worker, setWorker] = useState(getCurrentWorkerName() || history.worker[0] || "");
   const [reason, setReason] = useState(RETURN_REASONS[0]);
   const [submitting, setSubmitting] = useState(false);
 
@@ -19703,7 +20137,8 @@ function ShipIssueAdminView({
   .not("key", "like", "progfolder:%")
   .not("key", "like", "stockedit:%")
   .not("key", "like", "order:%")
-  .not("key", "like", "rawborrow:%");
+  .not("key", "like", "rawborrow:%")
+  .not("key", "like", "worker:%");
         if (error) {
           console.warn("ship_issue_admin 조회 실패:", error);
         } else {
@@ -22035,7 +22470,186 @@ function SidebarMenuManager({ hiddenNavIds, toggleHiddenNav, notify }) {
     </Card>
   );
 }
+/* 관리자로 로그인한 기기에서만 내용을 보여주는 가림막 */
+function AdminOnly({ title, children }) {
+  if (isAdminSession()) return children;
+  return (
+    <Card style={{ padding: 18 }}>
+      <div style={{ fontSize: 14.5, fontWeight: 800, color: "var(--text-primary)", marginBottom: 4 }}>🔒 {title}</div>
+      <div style={{ fontSize: 12, color: "#7F97AC", lineHeight: 1.5 }}>
+        관리자 로그인 후에만 사용할 수 있습니다. 로그인 화면의 <b>🛡 관리자 로그인</b>으로 들어와주세요.
+      </div>
+    </Card>
+  );
+}
+function GuestLockManager({ notify }) {
+  const [locked, setLocked] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [busy, setBusy] = useState(false);
 
+  useEffect(() => {
+    (async () => {
+      try { setLocked(await fetchGuestLocked()); } catch (e) { console.error(e); }
+      finally { setLoaded(true); }
+    })();
+  }, []);
+
+  const toggle = async () => {
+    const next = !locked;
+    if (next) {
+      let myId = "";
+      try { myId = localStorage.getItem(WORKER_ID_KEY) || ""; } catch {}
+      if (!myId) {
+        notify("작업자 ID로 로그인한 기기에서만 잠글 수 있습니다. (잠근 본인이 못 들어오는 것을 막기 위함)", "err");
+        return;
+      }
+      if (!window.confirm(
+        "로그인 없이 입장을 잠글까요?\n\n" +
+        "· 로그인 화면의 '로그인 없이 입장' 버튼이 사라집니다.\n" +
+        "· 지금 로그인 없이 쓰는 기기는 다음 접속 때 로그인 화면으로 돌아갑니다.\n" +
+        "· ID를 받지 못한 작업자는 들어올 수 없으니, 모두 ID를 받은 뒤에 잠그세요."
+      )) return;
+    }
+    setBusy(true);
+    try {
+      await saveGuestLocked(next);
+      setLocked(next);
+      notify(next ? "로그인 없이 입장을 잠갔습니다." : "로그인 없이 입장을 다시 허용했습니다.", next ? "info" : "ok");
+    } catch (e) {
+      console.error(e);
+      notify("설정 저장에 실패했습니다.", "err");
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <Card style={{ padding: 18 }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+        <div style={{ minWidth: 0, flex: 1 }}>
+          <div style={{ fontSize: 14.5, fontWeight: 800, color: "var(--text-primary)", marginBottom: 4 }}>🚪 로그인 없이 입장</div>
+          <div style={{ fontSize: 12, color: "#7F97AC", lineHeight: 1.5 }}>
+            {!loaded
+              ? "불러오는 중..."
+              : locked
+                ? "🔒 잠김 — 작업자 ID로 로그인해야만 들어올 수 있습니다."
+                : "🔓 허용 중 — 로그인 화면에서 '로그인 없이 입장'을 누르면 기존 방식(불출자 직접 선택)으로 사용할 수 있습니다."}
+          </div>
+        </div>
+        <Btn
+          onClick={toggle}
+          disabled={!loaded || busy}
+          variant={locked ? "subtle" : "danger"}
+          style={{ whiteSpace: "nowrap" }}
+        >
+          {locked ? "다시 허용" : "로그인 없는 입장 잠그기"}
+        </Btn>
+      </div>
+    </Card>
+  );
+}
+function WorkerAccountManager({ notify }) {
+  const [list, setList] = useState([]);
+  const [memo, setMemo] = useState("");
+  const [loading, setLoading] = useState(true);
+
+  const load = useCallback(async () => {
+    try {
+      const rows = await fetchProgByPrefix(WORKER_PREFIX);
+      setList(
+        rows
+          .map((r) => { try { return { id: String(r.key).slice(WORKER_PREFIX.length), ...JSON.parse(r.value) }; } catch { return null; } })
+          .filter((w) => w && w.id !== normWorkerId(MASTER_LOGIN_ID))
+          .sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")))
+      );
+    } catch (e) {
+      console.error(e);
+      notify("작업자 ID 목록을 불러오지 못했습니다.", "err");
+    } finally { setLoading(false); }
+  }, [notify]);
+
+  useEffect(() => { load(); }, [load]);
+
+  const create = async () => {
+    const id = genWorkerId();
+    try {
+      await saveWorkerAccount(id, { name: "", memo: memo.trim(), active: true, createdAt: nowStr() });
+      setMemo("");
+      notify(`작업자 ID [${id}] 가 발급되었습니다.`, "ok");
+      load();
+    } catch (e) { console.error(e); notify("ID 발급에 실패했습니다.", "err"); }
+  };
+
+  const toggleActive = async (w) => {
+    const { id, ...rec } = w;
+    if (w.active !== false && !window.confirm(`[${id}] ${w.name || w.memo || ""} 사용을 중지할까요?\n그 기기는 다음 접속 때 로그아웃됩니다.`)) return;
+    try { await saveWorkerAccount(id, { ...rec, active: w.active === false }); load(); }
+    catch (e) { console.error(e); notify("상태 변경에 실패했습니다.", "err"); }
+  };
+
+  const remove = async (w) => {
+    if (!window.confirm(`[${w.id}] ID를 완전히 삭제할까요?\n(이미 기록된 불출 이력의 이름은 그대로 남습니다)`)) return;
+    try {
+      const { error } = await supabase.from("ship_issue_admin").delete().eq("key", `${WORKER_PREFIX}${w.id}`);
+      if (error) throw error;
+      load();
+    } catch (e) { console.error(e); notify("삭제에 실패했습니다.", "err"); }
+  };
+
+  const copyId = (id) => {
+    navigator.clipboard.writeText(id).then(() => notify(`ID [${id}] 복사됨`, "ok"));
+  };
+
+  const small = { padding: "4px 10px", borderRadius: 6, fontSize: 11.5, fontWeight: 700, cursor: "pointer", border: "1px solid #274460", background: "#0B1C2C", color: "#9FB4C7" };
+
+  return (
+    <Card style={{ padding: 18 }}>
+      <div style={{ fontSize: 14.5, fontWeight: 800, color: "var(--text-primary)", marginBottom: 4 }}>🔑 작업자 ID 발급 / 관리</div>
+      <div style={{ fontSize: 12, color: "#7F97AC", marginBottom: 14, lineHeight: 1.5 }}>
+        발급한 ID를 작업자에게 나눠주세요. 작업자가 처음 로그인할 때 이름을 직접 설정하고, 이후 그 기기에서는 자동 로그인됩니다.
+      </div>
+
+      <div style={{ display: "flex", gap: 8, marginBottom: 14 }}>
+        <input
+          style={{ ...inputStyle, flex: 1 }}
+          value={memo}
+          onChange={(e) => setMemo(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && create()}
+          placeholder="배정 메모 (선택) 예: 울산에이원 결선팀"
+        />
+        <Btn onClick={create}><Plus size={16} />ID 발급</Btn>
+      </div>
+
+      {loading ? (
+        <div style={{ color: "#5E86A3", fontSize: 12.5 }}>불러오는 중...</div>
+      ) : list.length === 0 ? (
+        <EmptyState icon={Lock} text="발급된 ID가 없습니다. 위에서 'ID 발급'을 눌러보세요." color="#5E86A3" />
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+          {list.map((w) => {
+            const off = w.active === false;
+            return (
+              <div key={w.id} style={{
+                display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", padding: "8px 12px", borderRadius: 8,
+                background: "#0B1C2C", border: `1px solid ${off ? "#4A2A2A" : "#1F3B54"}`, opacity: off ? 0.6 : 1,
+              }}>
+                <b style={{ fontFamily: "IBM Plex Mono", fontSize: 14, color: "#F5A623", letterSpacing: 1 }}>{w.id}</b>
+                <span style={{ fontSize: 13, color: w.name ? "#38BDF8" : "#5E86A3", fontWeight: 700 }}>
+                  {w.name || "(이름 미설정)"}
+                </span>
+                {w.memo && <span style={{ fontSize: 11.5, color: "#7F97AC" }}>{w.memo}</span>}
+                {off && <span style={{ fontSize: 11, color: "#EF5350", fontWeight: 700 }}>정지됨</span>}
+                <span style={{ marginLeft: "auto", display: "flex", gap: 6 }}>
+                  <button type="button" style={small} onClick={() => copyId(w.id)}>복사</button>
+                  <button type="button" style={small} onClick={() => toggleActive(w)}>{off ? "재개" : "정지"}</button>
+                  <button type="button" style={{ ...small, color: "#EF5350", borderColor: "#4A2A2A" }} onClick={() => remove(w)}>삭제</button>
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </Card>
+  );
+}
 function OutFormSettingsView({ settings, saveCategory, notify, hiddenNavIds, toggleHiddenNav }) {
   const [listTab, setListTab] = useState("ships");
 
@@ -22055,6 +22669,12 @@ function OutFormSettingsView({ settings, saveCategory, notify, hiddenNavIds, tog
 
       <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
         <SidebarMenuManager hiddenNavIds={hiddenNavIds} toggleHiddenNav={toggleHiddenNav} notify={notify} />
+                <AdminOnly title="로그인 없이 입장 잠금">
+          <GuestLockManager notify={notify} />
+        </AdminOnly>
+                <AdminOnly title="작업자 ID 발급 / 관리">
+          <WorkerAccountManager notify={notify} />
+        </AdminOnly>
 
         <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 4 }}>
           <span style={{ fontSize: 13, fontWeight: 800, color: "var(--text-secondary)" }}>📋 출고 화면 목록 관리</span>
@@ -22522,7 +23142,7 @@ function BorrowView({ items, saveItems, txs, saveTxs, notify, outFormSettings, r
   const [itemSearch, setItemSearch] = useState("");
   const [picked, setPicked] = useState(null);
   const [qty, setQty] = useState("");
-  const [borrower, setBorrower] = useState("");
+  const [borrower, setBorrower] = useState(getCurrentWorkerName);
   const [ship, setShip] = useState("");
   const [dueDate, setDueDate] = useState("");
   const [note, setNote] = useState("");

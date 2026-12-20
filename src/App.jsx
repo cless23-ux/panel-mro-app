@@ -10250,6 +10250,7 @@ function OutForm({
 
   const [scan, setScan] = useState("");
   const [found, setFound] = useState(null);
+  const [scanCandidates, setScanCandidates] = useState([]);
 
   // 출고용 입력값 (기존 그대로)
     const [shipNo, setShipNo] = useState("");
@@ -10485,18 +10486,50 @@ function OutForm({
   hit = items.find((i) => String(i.item_no || "").trim().toLowerCase() === cleanScan);
   if (hit) return hit;
   // 4순위(최후 수단): 포함 관계 - 완전일치가 하나도 없을 때만 사용
-  hit = items.find((i) => {
+    hit = items.find((i) => {
     const code = getCode(i);
-    return code && (cleanScan.includes(code) || code.includes(cleanScan));
+    return code && cleanScan.includes(code);
   });
   return hit || null;
 };
 
-  const doScan = (val) => {
-    const codeVal = val ?? scan;
-    const hit = findItemByCode(codeVal);
-    if (hit) { setFound(hit); notify(`자재 선택됨: ${hit.name}`, "ok"); scrollToInfoCard(); }
-    else { setFound(null); notify(`등록되지 않은 자재입니다. (인식값: ${String(codeVal).trim()})`, "err"); }
+    const doScan = (val) => {
+    const codeVal = String(val ?? scan).trim();
+    if (!codeVal) { notify("검색할 코드나 품명을 입력해주세요.", "err"); return; }
+    const lower = codeVal.toLowerCase();
+
+    // 코드 또는 품목번호가 정확히 같으면 바로 선택
+    const exact = items.find((i) =>
+      String(i.code || "").trim().toLowerCase() === lower ||
+      String(i.item_no || "").trim().toLowerCase() === lower
+    );
+    if (exact) {
+      setScanCandidates([]);
+      setFound(exact);
+      notify(`자재 선택됨: ${exact.name}`, "ok");
+      scrollToInfoCard();
+      return;
+    }
+
+    // 아니면 입력한 단어가 모두 들어간 자재를 목록으로 보여줌
+    const words = lower.split(/\s+/).filter(Boolean);
+    const matches = items.filter((i) => {
+      const hay = [i.code, i.name, i.spec, i.item_no, i.memo]
+        .map((v) => String(v || "").toLowerCase()).join(" ");
+      return words.every((w) => hay.includes(w));
+    });
+
+    setFound(null);
+    if (matches.length === 0) {
+      setScanCandidates([]);
+      notify(`"${codeVal}"와 관련된 자재가 없습니다.`, "err");
+      return;
+    }
+    setScanCandidates(matches.slice(0, 30));
+    notify(
+      `연관 자재 ${matches.length}개${matches.length > 30 ? " (상위 30개 표시)" : ""} · 목록에서 선택해주세요.`,
+      "info"
+    );
   };
 
   const startCamera = async (mode) => {
@@ -10633,6 +10666,8 @@ function OutForm({
     if (returnSubmitting) return;
     if (!found || !returnQty || Number(returnQty) <= 0) { notify("자재를 스캔하고 반납 수량을 입력해주세요.", "err"); return; }
     if (!returnWorker.trim()) { notify("반납자를 입력해주세요.", "err"); return; }
+    if (!returnShipNo.trim()) { notify("호선을 입력해주세요.", "err"); return; }
+    if (!returnProject.trim()) { notify("프로젝트를 입력해주세요.", "err"); return; }
 
     setReturnSubmitting(true);
     try {
@@ -10873,14 +10908,14 @@ function OutForm({
     }
   };
 // 불출정보 1~4번(호선·프로젝트·불출수량·불출자) 모두 입력되었는지
-const isOutFormComplete =
-  !!String(shipNo).trim() &&
-  !!String(project).trim() &&
-  Number(qty) > 0 &&
-  Number(qty) <= Number(found?.stock ?? 0) &&
-  !!String(worker).trim();
 
 const canSubmitOut = !outSubmitting && isOutFormComplete && !found?.blocked;
+const isReturnFormComplete =
+  !!String(returnShipNo).trim() &&
+  !!String(returnProject).trim() &&
+  Number(returnQty) > 0 &&
+  !!String(returnWorker).trim();
+const canSubmitReturn = !returnSubmitting && isReturnFormComplete;
   const modeChipStyle = (active, color) => ({
     flex: 1,
     padding: "9px 12px",
@@ -11078,6 +11113,43 @@ const canSubmitOut = !outSubmitting && isOutFormComplete && !found?.blocked;
             </div>
           )}
         </Card>
+                {scanCandidates.length > 0 && (
+          <Card neon={txMode === "out" ? "#F5A623" : "#22D3EE"} style={{ padding: 14 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+              <span style={{ fontSize: 12.5, fontWeight: 700, color: "#7DD3FC" }}>
+                연관 자재 {scanCandidates.length}개 · 선택해주세요
+              </span>
+              <button
+                type="button"
+                onClick={() => setScanCandidates([])}
+                style={{ background: "none", border: "none", color: "#7F97AC", cursor: "pointer", fontSize: 12 }}
+              >닫기</button>
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 320, overflowY: "auto" }}>
+              {scanCandidates.map((c) => (
+                <div
+                  key={c.code}
+                  onClick={() => {
+                    setFound(c);
+                    setScanCandidates([]);
+                    setScan("");
+                    notify(`자재 선택됨: ${c.name}`, "ok");
+                    scrollToInfoCard();
+                  }}
+                  style={{
+                    padding: "9px 12px", borderRadius: 8, cursor: "pointer",
+                    background: "#0B1C2C", border: "1px solid #274460",
+                  }}
+                >
+                  <div style={{ fontWeight: 700, fontSize: 13.5, color: "#38BDF8", wordBreak: "break-word" }}>{c.name}</div>
+                  <div style={{ fontSize: 11, color: "#7F97AC", fontFamily: "IBM Plex Mono", marginTop: 2, wordBreak: "break-all" }}>
+                    {c.code}{c.spec ? ` | ${c.spec}` : ""} · 재고 {c.stock}{c.unit}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </Card>
+        )}
 
         <div className="out-section-divider" />
 
@@ -11450,13 +11522,13 @@ const canSubmitOut = !outSubmitting && isOutFormComplete && !found?.blocked;
 
                   <Btn
                     onClick={submitReturn}
-                    disabled={returnSubmitting || !returnQty || Number(returnQty) <= 0 || !returnWorker.trim()}
+                    disabled={!canSubmitReturn}
                     style={{
                       marginTop: 8, width: "100%",
-                      background: (returnSubmitting || !returnQty || Number(returnQty) <= 0 || !returnWorker.trim()) ? "#1F3B54" : "#22D3EE",
-                      color: (returnSubmitting || !returnQty || Number(returnQty) <= 0 || !returnWorker.trim()) ? "#5E86A3" : "#0A1622",
+                      background: canSubmitReturn ? "#22D3EE" : "#1F3B54",
+                      color: canSubmitReturn ? "#0A1622" : "#5E86A3",
                       fontWeight: "bold", fontSize: 15
-                    }}
+                  }}
                   >
                     <RotateCcw size={18} />{returnSubmitting ? "처리 중..." : "반납 확정"}
                   </Btn>

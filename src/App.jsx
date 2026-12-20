@@ -10486,50 +10486,18 @@ function OutForm({
   hit = items.find((i) => String(i.item_no || "").trim().toLowerCase() === cleanScan);
   if (hit) return hit;
   // 4순위(최후 수단): 포함 관계 - 완전일치가 하나도 없을 때만 사용
-    hit = items.find((i) => {
+  hit = items.find((i) => {
     const code = getCode(i);
-    return code && cleanScan.includes(code);
+    return code && (cleanScan.includes(code) || code.includes(cleanScan));
   });
   return hit || null;
 };
 
-    const doScan = (val) => {
-    const codeVal = String(val ?? scan).trim();
-    if (!codeVal) { notify("검색할 코드나 품명을 입력해주세요.", "err"); return; }
-    const lower = codeVal.toLowerCase();
-
-    // 코드 또는 품목번호가 정확히 같으면 바로 선택
-    const exact = items.find((i) =>
-      String(i.code || "").trim().toLowerCase() === lower ||
-      String(i.item_no || "").trim().toLowerCase() === lower
-    );
-    if (exact) {
-      setScanCandidates([]);
-      setFound(exact);
-      notify(`자재 선택됨: ${exact.name}`, "ok");
-      scrollToInfoCard();
-      return;
-    }
-
-    // 아니면 입력한 단어가 모두 들어간 자재를 목록으로 보여줌
-    const words = lower.split(/\s+/).filter(Boolean);
-    const matches = items.filter((i) => {
-      const hay = [i.code, i.name, i.spec, i.item_no, i.memo]
-        .map((v) => String(v || "").toLowerCase()).join(" ");
-      return words.every((w) => hay.includes(w));
-    });
-
-    setFound(null);
-    if (matches.length === 0) {
-      setScanCandidates([]);
-      notify(`"${codeVal}"와 관련된 자재가 없습니다.`, "err");
-      return;
-    }
-    setScanCandidates(matches.slice(0, 30));
-    notify(
-      `연관 자재 ${matches.length}개${matches.length > 30 ? " (상위 30개 표시)" : ""} · 목록에서 선택해주세요.`,
-      "info"
-    );
+  const doScan = (val) => {
+    const codeVal = val ?? scan;
+    const hit = findItemByCode(codeVal);
+    if (hit) { setFound(hit); notify(`자재 선택됨: ${hit.name}`, "ok"); scrollToInfoCard(); }
+    else { setFound(null); notify(`등록되지 않은 자재입니다. (인식값: ${String(codeVal).trim()})`, "err"); }
   };
 
   const startCamera = async (mode) => {
@@ -10908,6 +10876,7 @@ function OutForm({
     }
   };
 // 불출정보 1~4번(호선·프로젝트·불출수량·불출자) 모두 입력되었는지
+
 const canSubmitOut = !outSubmitting && isOutFormComplete && !found?.blocked;
 const isReturnFormComplete =
   !!String(returnShipNo).trim() &&
@@ -11112,44 +11081,7 @@ const canSubmitReturn = !returnSubmitting && isReturnFormComplete;
             </div>
           )}
         </Card>
-                {scanCandidates.length > 0 && (
-          <Card neon={txMode === "out" ? "#F5A623" : "#22D3EE"} style={{ padding: 14 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
-              <span style={{ fontSize: 12.5, fontWeight: 700, color: "#7DD3FC" }}>
-                연관 자재 {scanCandidates.length}개 · 선택해주세요
-              </span>
-              <button
-                type="button"
-                onClick={() => setScanCandidates([])}
-                style={{ background: "none", border: "none", color: "#7F97AC", cursor: "pointer", fontSize: 12 }}
-              >닫기</button>
-            </div>
-            <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 320, overflowY: "auto" }}>
-              {scanCandidates.map((c) => (
-                <div
-                  key={c.code}
-                  onClick={() => {
-                    setFound(c);
-                    setScanCandidates([]);
-                    setScan("");
-                    notify(`자재 선택됨: ${c.name}`, "ok");
-                    scrollToInfoCard();
-                  }}
-                  style={{
-                    padding: "9px 12px", borderRadius: 8, cursor: "pointer",
-                    background: "#0B1C2C", border: "1px solid #274460",
-                  }}
-                >
-                  <div style={{ fontWeight: 700, fontSize: 13.5, color: "#38BDF8", wordBreak: "break-word" }}>{c.name}</div>
-                  <div style={{ fontSize: 11, color: "#7F97AC", fontFamily: "IBM Plex Mono", marginTop: 2, wordBreak: "break-all" }}>
-                    {c.code}{c.spec ? ` | ${c.spec}` : ""} · 재고 {c.stock}{c.unit}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </Card>
-        )}
-      
+
         <div className="out-section-divider" />
 
         {favoriteItems.length > 0 && (

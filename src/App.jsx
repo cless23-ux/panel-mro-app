@@ -120,7 +120,9 @@ async function compressAndUploadImage(file, itemCode) {
   });
 }
 
-const POLL_MS = 8000;
+const POLL_MS = 30000;
+
+const isTabVisible = () => typeof document === "undefined" || document.visibilityState === "visible";
 /* ---------------- 출고이력 자동 휴지통 (7일) ---------------- */
 const OUT_TRASH_DAYS = 7;
 const OUT_KEEP_MARKER = "MRO_KEEP_OUT"; // 휴지통에서 '복원'한 기록은 다시 자동이동하지 않음
@@ -263,7 +265,7 @@ function useStorage(key, initial) {
     // items는 최초 로드 + 기존 reloadItems() 호출 시에만 새로 불러옵니다.
     if (tableName === "items") return undefined;
 
-    const t = setInterval(() => load(true), POLL_MS);
+    const t = setInterval(() => { if (isTabVisible()) load(true); }, POLL_MS);
     return () => clearInterval(t);
   }, [load, tableName]);
 
@@ -355,7 +357,7 @@ function useUrgentRequests() {
 
   useEffect(() => {
     load();
-    const t = setInterval(() => load(true), POLL_MS);
+    const t = setInterval(() => { if (isTabVisible()) load(true); }, POLL_MS);
     return () => clearInterval(t);
   }, [load]);
 
@@ -501,7 +503,7 @@ function useNavVisibility() {
 
   useEffect(() => {
     load();
-    const t = setInterval(() => load(true), POLL_MS);
+    const t = setInterval(() => { if (isTabVisible()) load(true); }, POLL_MS);
     return () => clearInterval(t);
   }, [load]);
 
@@ -646,7 +648,7 @@ function useOutFormSettings() {
 
   useEffect(() => {
     load();
-    const t = setInterval(() => load(true), POLL_MS);
+    const t = setInterval(() => { if (isTabVisible()) load(true); }, POLL_MS);
     return () => clearInterval(t);
   }, [load]);
 
@@ -705,7 +707,7 @@ function useOcrUsageStats() {
 
   useEffect(() => {
     load();
-    const t = setInterval(() => load(true), POLL_MS);
+    const t = setInterval(() => { if (isTabVisible()) load(true); }, POLL_MS);
     return () => clearInterval(t);
   }, [load]);
 
@@ -7753,7 +7755,7 @@ const filteredTotalText = useMemo(() => {
 
   useEffect(() => {
     loadProgress();
-    const t = setInterval(loadProgress, 15000);
+    const t = setInterval(() => { if (isTabVisible()) loadProgress(); }, 60000);
     return () => clearInterval(t);
   }, [loadProgress]);
 

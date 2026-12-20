@@ -10634,6 +10634,8 @@ function OutForm({
     if (returnSubmitting) return;
     if (!found || !returnQty || Number(returnQty) <= 0) { notify("자재를 스캔하고 반납 수량을 입력해주세요.", "err"); return; }
     if (!returnWorker.trim()) { notify("반납자를 입력해주세요.", "err"); return; }
+    if (!returnShipNo.trim()) { notify("호선을 입력해주세요.", "err"); return; }
+if (!returnProject.trim()) { notify("프로젝트를 입력해주세요.", "err"); return; }
 
     setReturnSubmitting(true);
     try {
@@ -10882,6 +10884,7 @@ const isOutFormComplete =
   !!String(worker).trim();
 
 const canSubmitOut = !outSubmitting && isOutFormComplete && !found?.blocked;
+
   const modeChipStyle = (active, color) => ({
     flex: 1,
     padding: "9px 12px",
@@ -11450,15 +11453,15 @@ const canSubmitOut = !outSubmitting && isOutFormComplete && !found?.blocked;
                   </Field>
 
                   <Btn
-                    onClick={submitReturn}
-                    disabled={returnSubmitting || !returnQty || Number(returnQty) <= 0 || !returnWorker.trim()}
-                    style={{
-                      marginTop: 8, width: "100%",
-                      background: (returnSubmitting || !returnQty || Number(returnQty) <= 0 || !returnWorker.trim()) ? "#1F3B54" : "#22D3EE",
-                      color: (returnSubmitting || !returnQty || Number(returnQty) <= 0 || !returnWorker.trim()) ? "#5E86A3" : "#0A1622",
-                      fontWeight: "bold", fontSize: 15
-                    }}
-                  >
+  onClick={submitReturn}
+  disabled={!canSubmitReturn}
+  style={{
+    marginTop: 8, width: "100%",
+    background: canSubmitReturn ? "#22D3EE" : "#1F3B54",
+    color: canSubmitReturn ? "#0A1622" : "#5E86A3",
+    fontWeight: "bold", fontSize: 15
+  }}
+>
                     <RotateCcw size={18} />{returnSubmitting ? "처리 중..." : "반납 확정"}
                   </Btn>
                 </>

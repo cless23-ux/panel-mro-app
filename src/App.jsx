@@ -1744,6 +1744,7 @@ function UpdateBanner({ show, onUpdate }) {
     </div>
   );
 }
+
 /* 업데이트 후 처음 열 때 한 번 보여주는 '업데이트 완료' 안내
    → 배포할 때마다 id를 새 값으로 바꾸고, items를 이번 수정 내용으로 고치세요.
    selector가 있으면 그 위치를 움직이는 안내로 보여주고, 화면에 없으면 설명 카드만 보여줍니다. */
@@ -10250,7 +10251,6 @@ function OutForm({
 
   const [scan, setScan] = useState("");
   const [found, setFound] = useState(null);
-  const [scanCandidates, setScanCandidates] = useState([]);
 
   // 출고용 입력값 (기존 그대로)
     const [shipNo, setShipNo] = useState("");
@@ -10634,8 +10634,6 @@ function OutForm({
     if (returnSubmitting) return;
     if (!found || !returnQty || Number(returnQty) <= 0) { notify("자재를 스캔하고 반납 수량을 입력해주세요.", "err"); return; }
     if (!returnWorker.trim()) { notify("반납자를 입력해주세요.", "err"); return; }
-    if (!returnShipNo.trim()) { notify("호선을 입력해주세요.", "err"); return; }
-    if (!returnProject.trim()) { notify("프로젝트를 입력해주세요.", "err"); return; }
 
     setReturnSubmitting(true);
     try {
@@ -10876,14 +10874,14 @@ function OutForm({
     }
   };
 // 불출정보 1~4번(호선·프로젝트·불출수량·불출자) 모두 입력되었는지
+const isOutFormComplete =
+  !!String(shipNo).trim() &&
+  !!String(project).trim() &&
+  Number(qty) > 0 &&
+  Number(qty) <= Number(found?.stock ?? 0) &&
+  !!String(worker).trim();
 
 const canSubmitOut = !outSubmitting && isOutFormComplete && !found?.blocked;
-const isReturnFormComplete =
-  !!String(returnShipNo).trim() &&
-  !!String(returnProject).trim() &&
-  Number(returnQty) > 0 &&
-  !!String(returnWorker).trim();
-const canSubmitReturn = !returnSubmitting && isReturnFormComplete;
   const modeChipStyle = (active, color) => ({
     flex: 1,
     padding: "9px 12px",
@@ -11453,13 +11451,13 @@ const canSubmitReturn = !returnSubmitting && isReturnFormComplete;
 
                   <Btn
                     onClick={submitReturn}
-                    disabled={!canSubmitReturn}
+                    disabled={returnSubmitting || !returnQty || Number(returnQty) <= 0 || !returnWorker.trim()}
                     style={{
                       marginTop: 8, width: "100%",
-                      background: canSubmitReturn ? "#22D3EE" : "#1F3B54",
-                      color: canSubmitReturn ? "#0A1622" : "#5E86A3",
+                      background: (returnSubmitting || !returnQty || Number(returnQty) <= 0 || !returnWorker.trim()) ? "#1F3B54" : "#22D3EE",
+                      color: (returnSubmitting || !returnQty || Number(returnQty) <= 0 || !returnWorker.trim()) ? "#5E86A3" : "#0A1622",
                       fontWeight: "bold", fontSize: 15
-                  }}
+                    }}
                   >
                     <RotateCcw size={18} />{returnSubmitting ? "처리 중..." : "반납 확정"}
                   </Btn>

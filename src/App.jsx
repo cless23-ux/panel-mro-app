@@ -7966,7 +7966,7 @@ const filteredTotalText = useMemo(() => {
     /* 대시보드용: 납품 전 공정만, 작업중 먼저 → 착수일 빠른 순 */
   const overviewRows = useMemo(() => {
     return progViewAll
-      .filter((r) => r.status !== "납품완료")
+      .filter((r) => r.status !== "납품완료" && (Number(r.percent) || 0) < 100)
       .map((r) => ({ ...r, startIn: r.start ? progDday(r.start) : null }))
       .sort((a, b) => {
         const ak = a.status === "작업중" ? 0 : 1;
@@ -8701,7 +8701,7 @@ const filteredTotalText = useMemo(() => {
             <div style={{ display: "flex", alignItems: "center", gap: 8, color: "#E7EEF5", fontSize: 14, fontWeight: 700 }}>
               <span style={{ width: 3, height: 16, borderRadius: 3, background: "#35D08C", display: "inline-block" }} />
               📊 공정 진행 현황
-              <span style={{ color: "#5E86A3", fontSize: 10.5, fontWeight: 500 }}>납품 전 {overviewRows.length}건</span>
+              <span style={{ color: "#5E86A3", fontSize: 10.5, fontWeight: 500 }}>진행 중 {overviewRows.length}건</span>
             </div>
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap", fontSize: 11.5, fontFamily: "IBM Plex Mono" }}>
               <span style={{ padding: "3px 10px", borderRadius: 8, background: "#38BDF81a", color: "#7DD3FC", fontWeight: 700 }}>

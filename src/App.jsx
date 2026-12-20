@@ -4715,6 +4715,166 @@ function AppInner() {
           border: 1px solid rgba(255,255,255,.45) !important;
           color: #FFFFFF !important;
         }
+                /* ===== 시안 D (밝은 화면) : 소프트 라이트 + 틸 ===== */
+        .app-container.light-mode {
+          --bg-page: #F3F6F9;
+          --bg-card-grad: #FFFFFF;
+          --bg-card-flat: #FFFFFF;
+          --border-card: #E3E9F0;
+          --bg-input: #F7FAFC;
+          --border-input: #D3DCE6;
+          --bg-subtle: #EAF0F5;
+          --border-subtle: #DCE4EC;
+          --text-primary: #17324D;
+          --text-secondary: #2B4863;
+          --text-tertiary: #51677D;
+          --text-muted: #6B7F93;
+          --text-faint: #8A9BAC;
+          --border-sidebar: #E3E9F0;
+          --table-hover: #EEF4F7;
+          --card-radius: 14px;
+          --card-shadow: 0 1px 2px rgba(23,50,77,.05), 0 8px 24px -12px rgba(23,50,77,.14);
+          --btn-primary-bg: #0E7C86;
+          --btn-primary-text: #FFFFFF;
+          --btn-primary-border: #0E7C86;
+        }
+        .app-container.light-mode { background: #F3F6F9 !important; color: #17324D; }
+        .app-container.light-mode .pc-sidebar {
+          background: #FFFFFF !important;
+          border-right: 1px solid #E3E9F0 !important;
+          box-shadow: none !important;
+        }
+        .app-container.light-mode .pc-sidebar > div:first-child { border-bottom: 1px solid #E3E9F0 !important; }
+        .app-container.light-mode .pc-sidebar > button:not([style*="linear-gradient"]),
+        .app-container.light-mode .pc-sidebar .theme-toggle,
+        .app-container.light-mode .pc-sidebar .sidebar-stock-summary > div {
+          background: #FFFFFF !important;
+          border: 1px solid #E3E9F0 !important;
+        }
+        .app-container.light-mode .pc-sidebar .sidebar-nav button { color: #51677D !important; }
+        .app-container.light-mode .pc-sidebar .sidebar-nav button:hover:not(:disabled) {
+          background: #EEF4F7 !important; color: #0E7C86 !important;
+        }
+        .app-container.light-mode .pc-sidebar .sidebar-nav button[style*="color: rgb(245, 166, 35)"] {
+          background: #E0F2F3 !important;
+          color: #0E7C86 !important;
+          border-color: #BFE3E5 !important;
+          border-left: 3px solid #0E7C86 !important;
+        }
+        .app-container.light-mode .main-content :is([style*="background: rgb(15, 34, 51)"]) { background: #FFFFFF !important; }
+        .app-container.light-mode .main-content :is(
+          [style*="background: rgb(11, 28, 44)"], [style*="background: rgb(9, 24, 39)"],
+          [style*="background: rgb(13, 24, 40)"], [style*="background: rgb(10, 29, 45)"],
+          [style*="background: rgb(7, 19, 31)"], [style*="background: rgb(9, 26, 41)"],
+          [style*="background: rgb(15, 32, 48)"], [style*="rgb(12, 33, 51)"]
+        ) { background: #F5F8FA !important; }
+        .app-container.light-mode .out-info-card,
+        .app-container.light-mode .raw-manage-item-card { background: #F5F8FA !important; border-color: #E3E9F0 !important; }
+        .app-container.light-mode .main-content :is(
+          [style*="solid rgb(39, 68, 96)"], [style*="solid rgb(31, 59, 84)"],
+          [style*="solid rgb(22, 41, 60)"], [style*="solid rgb(38, 68, 95)"],
+          [style*="solid rgb(49, 87, 117)"], [style*="solid rgb(26, 49, 70)"],
+          [style*="solid rgb(20, 40, 58)"], [style*="solid rgb(24, 53, 77)"],
+          [style*="dashed rgb(39, 68, 96)"]
+        ) { border-color: #E3E9F0 !important; }
+        .app-container.light-mode .main-content :is([style*="color: rgb(56, 189, 248)"], [style*="color: rgb(125, 211, 252)"]) { color: #0E7C86 !important; }
+        .app-container.light-mode table th { background: #EEF3F6 !important; color: #51677D !important; border-bottom: 1px solid #E3E9F0 !important; }
+        .app-container.light-mode tbody tr { border-top: 1px solid #EDF1F5 !important; }
+        .app-container.light-mode tbody tr:hover { background: #F3F8FA !important; }
+        .app-container.light-mode input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+        .app-container.light-mode select,
+        .app-container.light-mode textarea { border-color: #D3DCE6 !important; }
+        .app-container.light-mode input:focus,
+        .app-container.light-mode select:focus,
+        .app-container.light-mode textarea:focus {
+          border-color: #0E7C86 !important;
+          box-shadow: 0 0 0 3px rgba(14,124,134,.14) !important;
+        }
+        .app-container.light-mode .page-header,
+        .app-container.light-mode .mobile-header {
+          background: var(--hero-img) right bottom / auto 100% no-repeat,
+                      linear-gradient(120deg, #0B5F6A 0%, #0E7C86 60%, #2BA3A8 100%) !important;
+          box-shadow: none !important;
+        }
+        .app-container.light-mode .mobile-bottom-nav { background: #FFFFFF !important; border-top: 1px solid #E3E9F0 !important; }
+        .app-container.light-mode .app-modal-overlay > div { border: 1px solid #E3E9F0 !important; }
+
+        /* ===== 시안 C (어두운 화면) : 차콜 + 골드 ===== */
+        .app-container:not(.light-mode) {
+          --bg-page: #16171A;
+          --bg-card-grad: #1E2024;
+          --bg-card-flat: #1E2024;
+          --border-card: #2E3138;
+          --bg-input: #16171A;
+          --border-input: #3A3D45;
+          --bg-subtle: #25282D;
+          --border-subtle: #33363D;
+          --text-primary: #F2EEE6;
+          --text-secondary: #D8D3C8;
+          --text-tertiary: #B3AE9F;
+          --text-muted: #9A9588;
+          --text-faint: #7C786D;
+          --border-sidebar: #2A2D33;
+          --table-hover: #22252A;
+          --card-radius: 8px;
+          --btn-primary-bg: #D4AF6A;
+          --btn-primary-text: #16171A;
+          --btn-primary-border: #D4AF6A;
+        }
+        .app-container:not(.light-mode) { background: #16171A !important; }
+        .app-container:not(.light-mode) .pc-sidebar {
+          background: #101113 !important;
+          border-right: 1px solid #2A2D33 !important;
+          box-shadow: none !important;
+        }
+        .app-container:not(.light-mode) .pc-sidebar > div:first-child { border-bottom: 1px solid #2A2D33 !important; }
+        .app-container:not(.light-mode) .pc-sidebar > button:not([style*="linear-gradient"]),
+        .app-container:not(.light-mode) .pc-sidebar .theme-toggle,
+        .app-container:not(.light-mode) .pc-sidebar .sidebar-stock-summary > div {
+          background: #1E2024 !important;
+          border: 1px solid #2E3138 !important;
+        }
+        .app-container:not(.light-mode) .pc-sidebar .sidebar-nav button:hover:not(:disabled) {
+          background: rgba(212,175,106,.10) !important; color: #F2EEE6 !important;
+        }
+        .app-container:not(.light-mode) .pc-sidebar .sidebar-nav button[style*="3px solid rgb(245, 166, 35)"] {
+          background: rgba(212,175,106,.12) !important;
+          border-color: rgba(212,175,106,.35) !important;
+          border-left: 3px solid #D4AF6A !important;
+          color: #D4AF6A !important;
+        }
+        .app-container:not(.light-mode) .main-content :is([style*="background: rgb(15, 34, 51)"]) { background: #1E2024 !important; }
+        .app-container:not(.light-mode) .main-content :is(
+          [style*="background: rgb(11, 28, 44)"], [style*="background: rgb(9, 24, 39)"],
+          [style*="background: rgb(13, 24, 40)"], [style*="background: rgb(10, 29, 45)"],
+          [style*="background: rgb(7, 19, 31)"], [style*="background: rgb(9, 26, 41)"],
+          [style*="background: rgb(15, 32, 48)"], [style*="rgb(12, 33, 51)"]
+        ) { background: #17181B !important; }
+        .app-container:not(.light-mode) .main-content :is(
+          [style*="background: rgb(18, 42, 63)"], [style*="background: rgb(22, 50, 74)"],
+          [style*="background: rgb(21, 44, 66)"]
+        ) { background: #25282D !important; }
+        .app-container:not(.light-mode) .main-content :is(
+          [style*="solid rgb(39, 68, 96)"], [style*="solid rgb(31, 59, 84)"],
+          [style*="solid rgb(22, 41, 60)"], [style*="solid rgb(38, 68, 95)"],
+          [style*="solid rgb(49, 87, 117)"], [style*="solid rgb(26, 49, 70)"],
+          [style*="solid rgb(20, 40, 58)"], [style*="solid rgb(24, 53, 77)"],
+          [style*="dashed rgb(39, 68, 96)"]
+        ) { border-color: #2E3138 !important; }
+        .app-container:not(.light-mode) .out-info-card,
+        .app-container:not(.light-mode) .raw-manage-item-card { background: #17181B !important; border-color: #2E3138 !important; }
+        .app-container:not(.light-mode) table th { background: #1A1C20 !important; color: #9A9588 !important; border-bottom: 1px solid #2E3138 !important; }
+        .app-container:not(.light-mode) tbody tr { border-top-color: #2A2D33 !important; }
+        .app-container:not(.light-mode) tbody tr:hover { background: rgba(212,175,106,.06) !important; }
+        .app-container:not(.light-mode) input:focus,
+        .app-container:not(.light-mode) select:focus,
+        .app-container:not(.light-mode) textarea:focus {
+          border-color: #D4AF6A !important;
+          box-shadow: 0 0 0 3px rgba(212,175,106,.15) !important;
+        }
+        .app-container:not(.light-mode) .mobile-header { background: rgba(22,23,26,.94) !important; }
+        .app-container:not(.light-mode) .mobile-bottom-nav { background: rgba(16,17,19,.96) !important; }
+        .app-container:not(.light-mode) .app-modal-overlay > div { border: 1px solid #2E3138 !important; }  
       `}</style>
 
       {/* PC 사이드바 */}

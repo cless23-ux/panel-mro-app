@@ -6793,13 +6793,14 @@ function Dashboard({ items, txs, loadCumulativeOutTxs, onDeleteTransactions, onS
   const RECENT_PAGE_SIZE = 10;
 
   /* ---- 대시보드 창 배치 (순서 · 크기 · 숨김 / 이 기기에 저장) ---- */
-  const DASH_LAYOUT_KEY = "panel:dashLayout3"; // (예전 배치는 한 번 초기화됩니다)
-  const DASH_SHOWN = ["recent", "alert", "chart"]; // 대시보드에 나오는 창
+  const DASH_LAYOUT_KEY = "panel:dashLayout4"; // (예전 배치는 한 번 초기화됩니다)
+  const DASH_SHOWN = ["overview", "recent", "alert", "chart"]; // 대시보드에 나오는 창
   const DASH_COLS = 12;      // 가로 12칸 격자
   const DASH_ROW_H = 40;     // 세로 1칸 높이(px)
   const DASH_GAP = 10;       // 칸 사이 간격(px)
   const DASH_PANELS = [
     { id: "board", label: "불출 진행 현황" },
+    { id: "overview", label: "공정 진행 현황" },
     { id: "chart", label: "호선별 소모 그래프" },
     { id: "detail", label: "자재별 소모량 상세" },
     { id: "alert", label: "재고부족 경고" },
@@ -6808,9 +6809,10 @@ function Dashboard({ items, txs, loadCumulativeOutTxs, onDeleteTransactions, onS
     { id: "progress", label: "공정률 관리" },
   ];
   const DASH_DEFAULT_LAYOUT = {
-    order: ["recent", "alert", "chart", "board", "detail", "rank"],
+    order: ["overview", "recent", "alert", "chart", "board", "detail", "rank"],
     hidden: [],
     size: {
+      overview: { w: 12, h: 10 },
       board: { w: 12, h: 9 },
       chart: { w: 12, h: 16 },
       detail: { w: 4, h: 14 },
@@ -7694,7 +7696,7 @@ const filteredTotalText = useMemo(() => {
   const PROG_PANEL_CACHE_KEY = "panel:progressPanelCache";
   const PROG_STATUS = ["대기", "작업중", "납품완료", "보류"];
   const PROG_COLOR = { "대기": "#7F97AC", "작업중": "#38BDF8", "납품완료": "#35D08C", "보류": "#F5A623" };
-  const PROG_BLANK = { id: "", ship: "", project: "", panel: "", vendor: "", due: "", status: "대기", percent: 0, memo: "" };
+  const PROG_BLANK = { id: "", ship: "", project: "", panel: "", vendor: "", start: "", due: "", status: "대기", percent: 0, memo: "" };
 
   const readProgCache = (key) => {
     try {
@@ -7723,7 +7725,7 @@ const filteredTotalText = useMemo(() => {
 
   const loadProgress = useCallback(async () => {
     if (!supabase) return;
-    if (!isProgressPage) return; // 대시보드 화면에서는 공정률 데이터를 불러오지 않음
+
     const ver = progVerRef.current;
     try {
       const [rowData, panelData] = await Promise.all([fetchProgByPrefix("prog:"), fetchProgByPrefix("pnl:")]);
@@ -7926,6 +7928,7 @@ const filteredTotalText = useMemo(() => {
       project: String(f.project).trim(),
       panel: String(f.panel).trim(),
       vendor: String(f.vendor).trim(),
+      start: f.start || "",
       due: f.due || "",
       status,
       percent,
@@ -7957,6 +7960,30 @@ const filteredTotalText = useMemo(() => {
         return { ...r, percent: roll.percent, status: roll.status, hasPanels: true, panelCount: list.length, roll };
       }),
     [progRows, panelsByRow]
+  );
+    /* 대시보드용: 납품 전 공정만, 작업중 먼저 → 착수일 빠른 순 */
+  const overviewRows = useMemo(() => {
+    return progViewAll
+      .filter((r) => r.status !== "납품완료")
+      .map((r) => ({ ...r, startIn: r.start ? progDday(r.start) : null }))
+      .sort((a, b) => {
+        const ak = a.status === "작업중" ? 0 : 1;
+        const bk = b.status === "작업중" ? 0 : 1;
+        if (ak !== bk) return ak - bk;
+        const as = a.start || "9999";
+        const bs = b.start || "9999";
+        if (as !== bs) return as.localeCompare(bs);
+        return String(a.due || "9999").localeCompare(String(b.due || "9999"));
+      });
+  }, [progViewAll]);
+
+  const overviewWorking = useMemo(() => overviewRows.filter((r) => r.status === "작업중"), [overviewRows]);
+  const overviewAvg = overviewWorking.length
+    ? Math.round(overviewWorking.reduce((s, r) => s + (Number(r.percent) || 0), 0) / overviewWorking.length)
+    : 0;
+  const overviewNext = useMemo(
+    () => overviewRows.find((r) => r.status === "대기" && r.start && r.startIn !== null && r.startIn >= 0) || null,
+    [overviewRows]
   );
 
   /* ---- 공정률 폴더 (첫 화면 = 폴더 목록 / 폴더를 열면 공정률 표)
@@ -8665,6 +8692,83 @@ const filteredTotalText = useMemo(() => {
       )}
 
       <div className="dash-grid" ref={gridRef} style={isProgressPage && isMobile ? { display: "none" } : undefined}>
+                {/* 공정 진행 현황 (호선별 전체 공정률 + 착수일) */}
+        <Card className="dash-overview" style={{ padding: 14, ...panelStyle("overview") }} {...panelDrag("overview")}>
+          {renderChrome("overview")}
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap", marginBottom: 10, flexShrink: 0 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, color: "#E7EEF5", fontSize: 14, fontWeight: 700 }}>
+              <span style={{ width: 3, height: 16, borderRadius: 3, background: "#35D08C", display: "inline-block" }} />
+              📊 공정 진행 현황
+              <span style={{ color: "#5E86A3", fontSize: 10.5, fontWeight: 500 }}>납품 전 {overviewRows.length}건</span>
+            </div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", fontSize: 11.5, fontFamily: "IBM Plex Mono" }}>
+              <span style={{ padding: "3px 10px", borderRadius: 8, background: "#38BDF81a", color: "#7DD3FC", fontWeight: 700 }}>
+                작업중 {overviewWorking.length}건 · 평균 {overviewAvg}%
+              </span>
+              <span style={{ padding: "3px 10px", borderRadius: 8, background: "#F5A6231a", color: "#F5A623", fontWeight: 700 }}>
+                {overviewNext
+                  ? `다음 착수: ${overviewNext.ship} (${overviewNext.startIn === 0 ? "오늘" : `D-${overviewNext.startIn}`} · ${String(overviewNext.start).slice(5)})`
+                  : "다음 착수 예정 없음"}
+              </span>
+            </div>
+          </div>
+
+          {overviewRows.length === 0 ? (
+            <EmptyState icon={ScanLine} text="진행 중인 공정이 없습니다. (공정률 관리에서 등록)" color="#5E86A3" />
+          ) : (
+            <div style={{ position: "relative", flex: 1, minHeight: 0 }}>
+              <div style={{ position: "absolute", inset: 0, overflowY: "auto", display: "flex", flexDirection: "column", gap: 6, paddingRight: 4 }}>
+                {overviewRows.map((r) => {
+                  const pct = Number(r.percent) || 0;
+                  const working = r.status === "작업중";
+                  const barColor = progBarColor(r);
+                  const dd = progDdayView(r);
+                  let startText = "착수일 미정";
+                  let startColor = "#5E86A3";
+                  if (working) {
+                    startText = r.start ? `착수 ${String(r.start).slice(5)}` : "작업중";
+                    startColor = "#38BDF8";
+                  } else if (r.status === "보류") {
+                    startText = "보류";
+                    startColor = "#F5A623";
+                  } else if (r.start) {
+                    if (r.startIn > 0) { startText = `착수 D-${r.startIn} (${String(r.start).slice(5)})`; startColor = "#F5A623"; }
+                    else if (r.startIn === 0) { startText = "오늘 착수"; startColor = "#35D08C"; }
+                    else { startText = `착수일 ${-r.startIn}일 경과`; startColor = "#EF5350"; }
+                  }
+                  return (
+                    <div
+                      key={r.id}
+                      style={{
+                        flexShrink: 0, display: "grid", gridTemplateColumns: "minmax(110px, 1.1fr) minmax(160px, 2fr) 130px 84px",
+                        gap: 12, alignItems: "center", padding: "7px 12px", borderRadius: 8,
+                        background: "#0B1C2C", border: "1px solid #1F3B54", opacity: working ? 1 : 0.85,
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontWeight: 800, fontSize: 14, color: "#38BDF8", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.ship || "-"}</div>
+                        <div style={{ fontSize: 10.5, color: "#7F97AC", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          {[r.project, r.vendor].filter(Boolean).join(" · ") || "-"}
+                        </div>
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                        <div style={{ flex: 1, height: 10, borderRadius: 5, background: "#12293D", overflow: "hidden" }}>
+                          <div style={{ width: `${pct}%`, height: "100%", background: barColor }} />
+                        </div>
+                        <b style={{ width: 40, textAlign: "right", fontFamily: "IBM Plex Mono", fontSize: 14, color: barColor }}>{pct}%</b>
+                      </div>
+                      <div style={{ fontSize: 11.5, fontWeight: 700, color: startColor, whiteSpace: "nowrap" }}>{startText}</div>
+                      <div style={{ textAlign: "right" }}>
+                        <div style={{ fontWeight: 800, fontSize: 12.5, color: dd.color, fontFamily: "IBM Plex Mono" }}>{dd.text}</div>
+                        {dd.sub && <div style={{ fontSize: 9.5, color: "#5E86A3", fontFamily: "IBM Plex Mono" }}>납기 {String(dd.sub).slice(5)}</div>}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </Card>
         {/* ⓪ 불출 진행 현황 (호선별 카드) */}
         <Card className="dash-board" style={{ padding: 14, ...panelStyle("board") }} {...panelDrag("board")}>
           {renderChrome("board")}
@@ -9729,6 +9833,9 @@ const filteredTotalText = useMemo(() => {
               </Field>
               <Field label="작업업체">
                 <input style={inputStyle} list="prog-vendor-list" value={progForm.vendor} onChange={pf("vendor")} placeholder="예: 울산에이원" />
+              </Field>
+                            <Field label="착수 예정일">
+                <input style={inputStyle} type="date" value={progForm.start || ""} onChange={pf("start")} />
               </Field>
               <Field label="계약 납기">
                 <input style={inputStyle} type="date" value={progForm.due} onChange={pf("due")} />

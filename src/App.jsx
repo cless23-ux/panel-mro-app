@@ -6793,7 +6793,7 @@ function Dashboard({ items, txs, loadCumulativeOutTxs, onDeleteTransactions, onS
   const RECENT_PAGE_SIZE = 10;
 
   /* ---- 대시보드 창 배치 (순서 · 크기 · 숨김 / 이 기기에 저장) ---- */
-  const DASH_LAYOUT_KEY = "panel:dashLayout4"; // (예전 배치는 한 번 초기화됩니다)
+  const DASH_LAYOUT_KEY = "panel:dashLayout5"; // (예전 배치는 한 번 초기화됩니다)
   const DASH_SHOWN = ["overview", "recent", "alert", "chart"]; // 대시보드에 나오는 창
   const DASH_COLS = 12;      // 가로 12칸 격자
   const DASH_ROW_H = 40;     // 세로 1칸 높이(px)
@@ -6809,15 +6809,15 @@ function Dashboard({ items, txs, loadCumulativeOutTxs, onDeleteTransactions, onS
     { id: "progress", label: "공정률 관리" },
   ];
   const DASH_DEFAULT_LAYOUT = {
-    order: ["overview", "recent", "alert", "chart", "board", "detail", "rank"],
-    hidden: [],
+    order: ["chart", "overview", "recent", "alert", "board", "detail", "rank"],
+    hidden: ["alert"],
     size: {
-      overview: { w: 12, h: 10 },
+      overview: { w: 5, h: 16 },
+      chart: { w: 7, h: 11 },
+      recent: { w: 7, h: 5 },
       board: { w: 12, h: 9 },
-      chart: { w: 12, h: 16 },
       detail: { w: 4, h: 14 },
       alert: { w: 5, h: 10 },
-      recent: { w: 7, h: 10 },
       rank: { w: 5, h: 14 },
       progress: { w: 12, h: 13 },
     },
@@ -6830,7 +6830,7 @@ function Dashboard({ items, txs, loadCumulativeOutTxs, onDeleteTransactions, onS
       const order = Array.isArray(raw?.order) ? raw.order.filter((id) => ids.includes(id)) : [...base.order];
       if (!order.includes("board")) order.unshift("board");
       ids.forEach((id) => { if (!order.includes(id)) order.push(id); });
-      const hidden = Array.isArray(raw?.hidden) ? raw.hidden.filter((id) => ids.includes(id)) : [];
+      const hidden = Array.isArray(raw?.hidden) ? raw.hidden.filter((id) => ids.includes(id)) : [...base.hidden];
       const size = {};
       ids.forEach((id) => {
         const s = raw?.size?.[id] || base.size[id];

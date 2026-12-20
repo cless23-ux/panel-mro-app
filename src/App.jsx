@@ -10917,6 +10917,12 @@ const isOutFormComplete =
   !!String(worker).trim();
 
 const canSubmitOut = !outSubmitting && isOutFormComplete && !found?.blocked;
+const canSubmitReturn =
+  !returnSubmitting &&
+  !!String(returnShipNo).trim() &&
+  !!String(returnProject).trim() &&
+  Number(returnQty) > 0 &&
+  !!String(returnWorker).trim();
 
   const modeChipStyle = (active, color) => ({
     flex: 1,
@@ -11448,7 +11454,7 @@ const canSubmitOut = !outSubmitting && isOutFormComplete && !found?.blocked;
               ) : (
                 <>
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-                    <Field label="호선 (선택)">
+                    <Field label="호선">
                       {outInputMode === "shared" ? (
                         <StrictAutocompleteInput
                           value={returnShipNo}
@@ -11465,7 +11471,7 @@ const canSubmitOut = !outSubmitting && isOutFormComplete && !found?.blocked;
                         />
                       )}
                     </Field>
-                    <Field label="프로젝트 (선택)">
+                    <Field label="프로젝트">
                       {outInputMode === "shared" ? (
                         <StrictAutocompleteInput
                           value={returnProject}

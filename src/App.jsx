@@ -2289,7 +2289,7 @@ function AccessGate({ children }) {
   const submitLogin = async () => {
     const id = normWorkerId(input);
     if (!id) { setErr("ID를 입력해주세요."); return; }
-    if (id === masterId) { setErr("관리자는 아래 '관리자 로그인'을 이용해주세요."); return; }
+    if (id === masterId) { setErr("관리자는 PC에서 로그인해주세요."); return; }
     setBusy(true); setErr("");
     try {
       const rec = await loginLookup(id);
@@ -2402,13 +2402,15 @@ function AccessGate({ children }) {
                 </button>
               </div>
             )}
-            <div style={{ marginTop: 10 }}>
-              <button style={linkBtn} onClick={() => { setMode("admin"); setErr(""); }}>🛡 관리자 로그인</button>
-            </div>
+                        {isPC && (
+              <div style={{ marginTop: 10 }}>
+                <button style={linkBtn} onClick={() => { setMode("admin"); setErr(""); }}>🛡 관리자 로그인</button>
+              </div>
+            )}
           </>
         )}
 
-        {step === "login" && mode === "admin" && (
+        {step === "login" && mode === "admin" && isPC && (
           <>
             <div style={{ fontSize: 12, color: "#F5A623", marginBottom: 16, fontWeight: 700 }}>🛡 관리자 로그인</div>
             <input
@@ -22833,11 +22835,28 @@ function WorkerAccountManager({ notify }) {
 
   useEffect(() => { load(); }, [load]);
 
+  const [customId, setCustomId] = useState("");
+
   const create = async () => {
-    const id = genWorkerId();
+    const raw = customId.trim();
+    const id = raw ? normWorkerId(raw) : genWorkerId();
+    if (raw && (id.length < 3 || id.length > 20)) {
+      notify("ID는 3~20자로 입력해주세요.", "err");
+      return;
+    }
+    if (id === normWorkerId(MASTER_LOGIN_ID)) {
+      notify("관리자 ID와 같은 값은 사용할 수 없습니다.", "err");
+      return;
+    }
     try {
+      const exists = await fetchWorkerAccount(id);
+      if (exists) {
+        notify(`[${id}] 는 이미 발급된 ID입니다.`, "err");
+        return;
+      }
       await saveWorkerAccount(id, { name: "", memo: memo.trim(), active: true, createdAt: nowStr() });
       setMemo("");
+      setCustomId("");
       notify(`작업자 ID [${id}] 가 발급되었습니다.`, "ok");
       load();
     } catch (e) { console.error(e); notify("ID 발급에 실패했습니다.", "err"); }
@@ -22873,6 +22892,13 @@ function WorkerAccountManager({ notify }) {
       </div>
 
       <div style={{ display: "flex", gap: 8, marginBottom: 14 }}>
+                <input
+          style={{ ...inputStyle, width: 170, textTransform: "uppercase" }}
+          value={customId}
+          onChange={(e) => setCustomId(e.target.value)}
+          placeholder="원하는 ID (비우면 자동)"
+          autoComplete="off"
+        />
         <input
           style={{ ...inputStyle, flex: 1 }}
           value={memo}

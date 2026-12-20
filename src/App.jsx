@@ -1744,33 +1744,160 @@ function UpdateBanner({ show, onUpdate }) {
     </div>
   );
 }
-
-/* 업데이트 후 처음 열 때 한 번 보여주는 '이번에 바뀐 점' 안내
-   → 알리고 싶을 때만 id와 items를 고쳐서 배포하세요 (id가 바뀌면 모두에게 다시 한 번 뜹니다) */
+/* 업데이트 후 처음 열 때 한 번 보여주는 '업데이트 완료' 안내
+   → 배포할 때마다 id를 새 값으로 바꾸고, items를 이번 수정 내용으로 고치세요.
+   selector가 있으면 그 위치를 움직이는 안내로 보여주고, 화면에 없으면 설명 카드만 보여줍니다. */
 const RELEASE_NOTE = {
-  id: "2026-10-24",
-  title: "이번 업데이트 안내",
+  id: "2026-12-21",
+  title: "업데이트가 완료되었어요",
   items: [
-    "호선 불출관리 메뉴가 생겼어요 (모바일 하단 '호선불출')",
-    "호선별 발주목록 대비 불출 현황과 정발주 지급가능 수량을 볼 수 있어요",
-    "QR 라벨에서 품목번호 칸이 빠졌어요",
-    "스캔 화면의 인식 박스가 커졌어요",
+    {
+      icon: "🔄",
+      text: "새 버전이 나오면 업데이트 창이 뜨고, 업데이트해야 계속 사용할 수 있어요",
+      desc: "새 버전이 나오면 화면 전체에 업데이트 창이 나타나고, '지금 업데이트'를 눌러야 합니다.",
+    },
+    {
+      icon: "↩️",
+      text: "반납은 호선·프로젝트·수량·반납자를 모두 입력해야 확정돼요",
+      selector: '[data-tour="nav-out"]',
+      desc: "출고/반납 메뉴에서 반납 모드로 들어가면, 모든 칸을 입력해야 '반납 확정'이 눌립니다.",
+    },
+    {
+      icon: "📦",
+      text: "재고조회 메뉴에서 불출·반납·차용·입고를 바로 할 수 있어요",
+      selector: '[data-tour="nav-stock"]',
+      desc: "재고조회에서 자재를 누르면 작업 선택 창이 열립니다.",
+    },
   ],
 };
 const RELEASE_NOTE_SEEN_KEY = "panel:releaseNoteSeen";
 
+function findVisibleTarget(selector) {
+  if (!selector) return null;
+  const els = Array.from(document.querySelectorAll(selector));
+  return els.find((el) => {
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }) || null;
+}
+
+/* 움직이는 위치 안내 (빛나는 테두리 + 손가락) */
+function GuideTour({ steps, startIndex, onClose }) {
+  const [i, setI] = useState(startIndex);
+  const [rect, setRect] = useState(null);
+  const step = steps[i];
+
+  useEffect(() => {
+    const update = () => {
+      const el = findVisibleTarget(step.selector);
+      if (el) {
+        const r = el.getBoundingClientRect();
+        setRect({ top: r.top, left: r.left, width: r.width, height: r.height });
+      } else {
+        setRect(null);
+      }
+    };
+    update();
+    const t = setTimeout(update, 300);
+    window.addEventListener("resize", update);
+    return () => { clearTimeout(t); window.removeEventListener("resize", update); };
+  }, [i, step.selector]);
+
+  const vw = typeof window !== "undefined" ? window.innerWidth : 360;
+  const vh = typeof window !== "undefined" ? window.innerHeight : 640;
+  const cardW = Math.min(300, vw - 24);
+
+  let cardStyle;
+  if (rect) {
+    const below = rect.top + rect.height + 16;
+    const top = below > vh - 190 ? Math.max(12, rect.top - 176) : below;
+    const left = Math.max(12, Math.min(rect.left, vw - cardW - 12));
+    cardStyle = { position: "fixed", top, left, width: cardW };
+  } else {
+    cardStyle = { position: "fixed", top: "50%", left: "50%", transform: "translate(-50%, -50%)", width: cardW };
+  }
+
+  return (
+    <div style={{ position: "fixed", inset: 0, zIndex: 99998 }}>
+      <style>{`
+        @keyframes tourPulse { 0%,100% { box-shadow: 0 0 0 9999px rgba(6,14,22,0.78), 0 0 0 3px #38BDF8, 0 0 0 6px rgba(56,189,248,0.35); }
+                               50%     { box-shadow: 0 0 0 9999px rgba(6,14,22,0.78), 0 0 0 3px #7DD3FC, 0 0 0 14px rgba(56,189,248,0.12); } }
+        @keyframes tourFinger { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-9px); } }
+        @keyframes tourPop { from { opacity: 0; transform: scale(.92); } to { opacity: 1; transform: scale(1); } }
+      `}</style>
+
+      {rect ? (
+        <>
+          <div
+            style={{
+              position: "fixed", top: rect.top - 6, left: rect.left - 6,
+              width: rect.width + 12, height: rect.height + 12, borderRadius: 12,
+              animation: "tourPulse 1.5s ease-in-out infinite", pointerEvents: "none",
+            }}
+          />
+          <div
+            style={{
+              position: "fixed", top: rect.top + rect.height - 4, left: rect.left + rect.width / 2 - 14,
+              fontSize: 28, lineHeight: 1, animation: "tourFinger 1s ease-in-out infinite", pointerEvents: "none",
+            }}
+          >👆</div>
+        </>
+      ) : (
+        <div style={{ position: "fixed", inset: 0, background: "rgba(6,14,22,0.82)" }} />
+      )}
+
+      <div
+        style={{
+          ...cardStyle, background: "#0F2233", border: "1px solid #38BDF8", borderRadius: 14,
+          padding: 16, boxShadow: "0 14px 40px rgba(0,0,0,0.6)", animation: "tourPop .25s ease",
+        }}
+      >
+        <div style={{ fontSize: 11, color: "#7F97AC", marginBottom: 6 }}>{i + 1} / {steps.length}</div>
+        <div style={{ fontSize: 14.5, fontWeight: 800, color: "#7DD3FC", marginBottom: 6 }}>
+          {step.icon} {step.text}
+        </div>
+        <div style={{ fontSize: 12.5, color: "#C9DAE8", lineHeight: 1.55, marginBottom: 12 }}>{step.desc}</div>
+        {!rect && step.selector && (
+          <div style={{ fontSize: 11.5, color: "#F5A623", marginBottom: 10 }}>
+            ※ 이 기능은 지금 화면에 보이지 않아요. 해당 메뉴로 이동하면 볼 수 있어요.
+          </div>
+        )}
+        <div style={{ display: "flex", gap: 8 }}>
+          <button type="button" onClick={onClose}
+            style={{ flex: 1, padding: "9px 0", borderRadius: 8, border: "1px solid #274460", background: "transparent", color: "#9FB4C7", fontWeight: 700, cursor: "pointer" }}>
+            닫기
+          </button>
+          {i > 0 && (
+            <button type="button" onClick={() => setI(i - 1)}
+              style={{ flex: 1, padding: "9px 0", borderRadius: 8, border: "1px solid #274460", background: "#0B1C2C", color: "#C9DAE8", fontWeight: 700, cursor: "pointer" }}>
+              이전
+            </button>
+          )}
+          <button type="button" onClick={() => (i + 1 < steps.length ? setI(i + 1) : onClose())}
+            style={{ flex: 1.3, padding: "9px 0", borderRadius: 8, border: "1px solid #38BDF8", background: "#38BDF8", color: "#0A1622", fontWeight: 800, cursor: "pointer" }}>
+            {i + 1 < steps.length ? "다음" : "완료"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function ReleaseNoteModal() {
-const [open, setOpen] = useState(() => {
-  try {
-    if (!RELEASE_NOTE.id) return false;
-    const seen = localStorage.getItem(RELEASE_NOTE_SEEN_KEY);
-    if (seen === null) {                       // 처음 설치한 사용자는 안내 생략
-      localStorage.setItem(RELEASE_NOTE_SEEN_KEY, RELEASE_NOTE.id);
-      return false;
-    }
-    return seen !== RELEASE_NOTE.id;           // 업데이트 후 처음 열 때만 표시
-  } catch { return false; }
-});
+  const [open, setOpen] = useState(() => {
+    try {
+      if (!RELEASE_NOTE.id) return false;
+      const seen = localStorage.getItem(RELEASE_NOTE_SEEN_KEY);
+      if (seen === null) {                       // 처음 설치한 사용자는 안내 생략
+        localStorage.setItem(RELEASE_NOTE_SEEN_KEY, RELEASE_NOTE.id);
+        return false;
+      }
+      return seen !== RELEASE_NOTE.id;           // 업데이트 후 처음 열 때만 표시
+    } catch { return false; }
+  });
+  const [expanded, setExpanded] = useState(false);
+  const [tourIndex, setTourIndex] = useState(null);
+
   if (!open) return null;
 
   const close = () => {
@@ -1778,23 +1905,73 @@ const [open, setOpen] = useState(() => {
     setOpen(false);
   };
 
+  if (tourIndex !== null) {
+    return <GuideTour steps={RELEASE_NOTE.items} startIndex={tourIndex} onClose={() => setTourIndex(null)} />;
+  }
+
   return (
     <div
-      onClick={close}
       style={{
-        position: "fixed", inset: 0, zIndex: 99997, background: "rgba(6,14,22,0.78)",
+        position: "fixed", inset: 0, zIndex: 99997, background: "rgba(6,14,22,0.82)",
         display: "flex", alignItems: "center", justifyContent: "center", padding: 20,
       }}
     >
       <div
-        onClick={(e) => e.stopPropagation()}
-        style={{ width: "100%", maxWidth: 400, background: "#0F2233", border: "1px solid #38BDF866", borderRadius: 14, padding: 22 }}
+        style={{
+          width: "100%", maxWidth: 400, maxHeight: "88dvh", overflowY: "auto",
+          background: "#0F2233", border: "1px solid #35D08C88", borderRadius: 16, padding: 22,
+        }}
       >
-        <div style={{ fontSize: 16, fontWeight: 800, color: "#7DD3FC", marginBottom: 12 }}>🎉 {RELEASE_NOTE.title}</div>
-        <ul style={{ margin: 0, paddingLeft: 18, display: "flex", flexDirection: "column", gap: 7, color: "#E7EEF5", fontSize: 13, lineHeight: 1.5 }}>
-          {RELEASE_NOTE.items.map((text, i) => <li key={i}>{text}</li>)}
-        </ul>
-        <Btn onClick={close} style={{ width: "100%", marginTop: 16 }}>확인</Btn>
+        <div style={{ textAlign: "center", marginBottom: 14 }}>
+          <div style={{ fontSize: 40, lineHeight: 1 }}>✅</div>
+          <div style={{ fontSize: 17, fontWeight: 800, color: "#35D08C", marginTop: 8 }}>{RELEASE_NOTE.title}</div>
+          <div style={{ fontSize: 12.5, color: "#9FB4C7", marginTop: 4 }}>최신 버전으로 정상 업데이트되었습니다.</div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          style={{
+            width: "100%", padding: "10px 12px", borderRadius: 10, cursor: "pointer",
+            border: "1px solid #274460", background: "#0B1C2C", color: "#7DD3FC",
+            fontSize: 13, fontWeight: 700, display: "flex", justifyContent: "space-between",
+          }}
+        >
+          <span>📋 수정내역 보기</span>
+          <span>{expanded ? "▲" : "▼"}</span>
+        </button>
+
+        {expanded && (
+          <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 8 }}>
+            {RELEASE_NOTE.items.map((it, idx) => (
+              <div key={idx} style={{ background: "#0B1C2C", border: "1px solid #1F3B54", borderRadius: 10, padding: "10px 12px" }}>
+                <div style={{ fontSize: 13, color: "#E7EEF5", lineHeight: 1.5 }}>{it.icon} {it.text}</div>
+                <button
+                  type="button"
+                  onClick={() => setTourIndex(idx)}
+                  style={{
+                    marginTop: 8, padding: "5px 12px", borderRadius: 7, cursor: "pointer",
+                    border: "1px solid #38BDF8", background: "#38BDF81a", color: "#7DD3FC", fontSize: 12, fontWeight: 700,
+                  }}
+                >
+                  위치 보기 ▶
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={close}
+          style={{
+            width: "100%", marginTop: 16, padding: "13px 0", borderRadius: 10,
+            border: "1px solid #35D08C", background: "#35D08C", color: "#0A1622",
+            fontSize: 15, fontWeight: 800, cursor: "pointer",
+          }}
+        >
+          확인
+        </button>
       </div>
     </div>
   );
@@ -4615,6 +4792,7 @@ function AppInner() {
               <button
                 key={n.id}
                 onClick={() => goToTab(n.id)}
+                data-tour={`nav-${n.id}`}
                 style={{
                   display: "flex", alignItems: "center", gap: 12, padding: "12px 14px", borderRadius: 8,
                   border: "1px solid " + (active ? "#F5A62355" : "transparent"),
@@ -4833,6 +5011,7 @@ function AppInner() {
             <button
               key={n.id}
               onClick={() => goToTab(n.id)}
+              data-tour={`nav-${n.id}`}
               style={{
                 background: isOut ? (active ? `${neon}28` : `${neon}14`) : "transparent",
                 border: isOut ? `1px solid ${neon}${active ? "AA" : "55"}` : "none",

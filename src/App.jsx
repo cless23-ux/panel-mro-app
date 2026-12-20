@@ -10908,7 +10908,6 @@ function OutForm({
     }
   };
 // 불출정보 1~4번(호선·프로젝트·불출수량·불출자) 모두 입력되었는지
-
 const canSubmitOut = !outSubmitting && isOutFormComplete && !found?.blocked;
 const isReturnFormComplete =
   !!String(returnShipNo).trim() &&
@@ -11150,7 +11149,7 @@ const canSubmitReturn = !returnSubmitting && isReturnFormComplete;
             </div>
           </Card>
         )}
-
+      
         <div className="out-section-divider" />
 
         {favoriteItems.length > 0 && (

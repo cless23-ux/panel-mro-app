@@ -1663,12 +1663,10 @@ function ChatMemoView({ onClose }) {
 }
 /* ---------------- 새 버전 알림 (배포 감지 + 업데이트 안내) ---------------- */
 const APP_BUILD_ID = typeof __BUILD_ID__ !== "undefined" ? __BUILD_ID__ : "dev";
-const UPDATE_CHECK_MS = 5 * 60 * 1000; // 5분마다 확인
+const UPDATE_CHECK_MS = 60 * 1000; // 1분마다 확인
 
 function useAppUpdateCheck() {
   const [updateAvailable, setUpdateAvailable] = useState(false);
-  const latestRef = useRef("");
-  const dismissedRef = useRef("");
 
   const check = useCallback(async () => {
     if (APP_BUILD_ID === "dev") return;
@@ -1677,12 +1675,9 @@ function useAppUpdateCheck() {
       if (!res.ok) return;
       const data = await res.json();
       const latest = String(data?.build || "");
-      if (latest && latest !== APP_BUILD_ID && latest !== dismissedRef.current) {
-        latestRef.current = latest;
-        setUpdateAvailable(true);
-      }
+      if (latest && latest !== APP_BUILD_ID) setUpdateAvailable(true);
     } catch {
-      /* 오프라인이거나 파일이 없으면 조용히 무시 */
+      /* 오프라인이면 조용히 무시 */
     }
   }, []);
 
@@ -1690,23 +1685,18 @@ function useAppUpdateCheck() {
     check();
     const t = setInterval(check, UPDATE_CHECK_MS);
     const onVisible = () => { if (document.visibilityState === "visible") check(); };
-    document.addEventListener("visibilitychange", onVisible); // 앱을 다시 열 때도 확인
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       clearInterval(t);
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [check]);
 
-  const dismissUpdate = useCallback(() => {
-    dismissedRef.current = latestRef.current;
-    setUpdateAvailable(false);
-  }, []);
-
   const applyUpdate = useCallback(async () => {
     try {
       if ("serviceWorker" in navigator) {
         const regs = await navigator.serviceWorker.getRegistrations();
-        await Promise.all(regs.map((r) => r.update()));
+        await Promise.all(regs.map((r) => r.unregister()));
       }
       if (window.caches) {
         const keys = await caches.keys();
@@ -1716,30 +1706,40 @@ function useAppUpdateCheck() {
     window.location.reload();
   }, []);
 
-  return { updateAvailable, dismissUpdate, applyUpdate };
+  return { updateAvailable, applyUpdate };
 }
 
-function UpdateBanner({ show, onUpdate, onLater }) {
+function UpdateBanner({ show, onUpdate }) {
+  const [busy, setBusy] = useState(false);
   if (!show) return null;
   return (
     <div style={{
-      position: "fixed", top: 12, left: "50%", transform: "translateX(-50%)",
-      width: "min(92vw, 520px)", zIndex: 99998, background: "#0F2233",
-      border: "1px solid #38BDF8", borderRadius: 12, padding: "12px 14px",
-      boxShadow: "0 10px 30px rgba(0,0,0,0.6)",
-      display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap",
+      position: "fixed", inset: 0, zIndex: 99999, background: "rgba(6,14,22,0.92)",
+      display: "flex", alignItems: "center", justifyContent: "center", padding: 20,
     }}>
-      <div style={{ flex: "1 1 200px", minWidth: 0 }}>
-        <div style={{ fontSize: 13.5, fontWeight: 800, color: "#7DD3FC" }}>🔄 새 버전이 나왔어요</div>
-        <div style={{ fontSize: 11.5, color: "#9FB4C7", marginTop: 2, lineHeight: 1.45 }}>
-          지금 업데이트하면 최신 기능과 수정사항이 적용돼요. 입력 중인 내용이 있다면 저장한 뒤 눌러주세요.
+      <div style={{
+        width: "100%", maxWidth: 380, background: "#0F2233", border: "1px solid #38BDF8",
+        borderRadius: 16, padding: 24, textAlign: "center", boxShadow: "0 20px 60px rgba(0,0,0,0.6)",
+      }}>
+        <div style={{ fontSize: 38, marginBottom: 8 }}>🔄</div>
+        <div style={{ fontSize: 17, fontWeight: 800, color: "#7DD3FC", marginBottom: 8 }}>새 버전이 나왔어요</div>
+        <div style={{ fontSize: 13, color: "#C9DAE8", lineHeight: 1.6, marginBottom: 18 }}>
+          최신 기능과 수정사항을 적용하려면<br />업데이트가 필요합니다.<br />
+          <span style={{ color: "#F5A623" }}>입력 중인 내용은 저장되지 않을 수 있습니다.</span><br />
+          업데이트 후 변경 내용을 안내해 드려요.
         </div>
-      </div>
-      <div style={{ display: "flex", gap: 6 }}>
-        <Btn variant="ghost" onClick={onLater} style={{ padding: "8px 12px", fontSize: 12 }}>나중에</Btn>
-        <Btn onClick={onUpdate} style={{ padding: "8px 14px", fontSize: 12, background: "#38BDF8", border: "1px solid #38BDF8", color: "#0A1622" }}>
-          지금 업데이트
-        </Btn>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => { setBusy(true); onUpdate(); }}
+          style={{
+            width: "100%", padding: "14px 20px", borderRadius: 10, border: "1px solid #38BDF8",
+            background: "#38BDF8", color: "#0A1622", fontSize: 15, fontWeight: 800,
+            cursor: busy ? "wait" : "pointer", opacity: busy ? 0.6 : 1,
+          }}
+        >
+          {busy ? "업데이트 중..." : "지금 업데이트"}
+        </button>
       </div>
     </div>
   );
@@ -1760,10 +1760,17 @@ const RELEASE_NOTE = {
 const RELEASE_NOTE_SEEN_KEY = "panel:releaseNoteSeen";
 
 function ReleaseNoteModal() {
-  const [open, setOpen] = useState(() => {
-    try { return !!RELEASE_NOTE.id && localStorage.getItem(RELEASE_NOTE_SEEN_KEY) !== RELEASE_NOTE.id; }
-    catch { return false; }
-  });
+const [open, setOpen] = useState(() => {
+  try {
+    if (!RELEASE_NOTE.id) return false;
+    const seen = localStorage.getItem(RELEASE_NOTE_SEEN_KEY);
+    if (seen === null) {                       // 처음 설치한 사용자는 안내 생략
+      localStorage.setItem(RELEASE_NOTE_SEEN_KEY, RELEASE_NOTE.id);
+      return false;
+    }
+    return seen !== RELEASE_NOTE.id;           // 업데이트 후 처음 열 때만 표시
+  } catch { return false; }
+});
   if (!open) return null;
 
   const close = () => {

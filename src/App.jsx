@@ -23085,7 +23085,11 @@ function GuestLockManager({ notify }) {
 function WorkerAccountManager({ notify }) {
   const [list, setList] = useState([]);
   const [memo, setMemo] = useState("");
+  const [customId, setCustomId] = useState("");
   const [loading, setLoading] = useState(true);
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState("all"); // all | used | unused | off
+  const [closed, setClosed] = useState({});    // 접어 둔 그룹
 
   const load = useCallback(async () => {
     try {
@@ -23094,7 +23098,6 @@ function WorkerAccountManager({ notify }) {
         rows
           .map((r) => { try { return { id: String(r.key).slice(WORKER_PREFIX.length), ...JSON.parse(r.value) }; } catch { return null; } })
           .filter((w) => w && w.id !== normWorkerId(MASTER_LOGIN_ID))
-          .sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")))
       );
     } catch (e) {
       console.error(e);
@@ -23104,25 +23107,13 @@ function WorkerAccountManager({ notify }) {
 
   useEffect(() => { load(); }, [load]);
 
-  const [customId, setCustomId] = useState("");
-
   const create = async () => {
     const raw = customId.trim();
     const id = raw ? normWorkerId(raw) : genWorkerId();
-    if (raw && (id.length < 3 || id.length > 20)) {
-      notify("ID는 3~20자로 입력해주세요.", "err");
-      return;
-    }
-    if (id === normWorkerId(MASTER_LOGIN_ID)) {
-      notify("관리자 ID와 같은 값은 사용할 수 없습니다.", "err");
-      return;
-    }
+    if (raw && (id.length < 3 || id.length > 20)) { notify("ID는 3~20자로 입력해주세요.", "err"); return; }
+    if (id === normWorkerId(MASTER_LOGIN_ID)) { notify("관리자 ID와 같은 값은 사용할 수 없습니다.", "err"); return; }
     try {
-      const exists = await fetchWorkerAccount(id);
-      if (exists) {
-        notify(`[${id}] 는 이미 발급된 ID입니다.`, "err");
-        return;
-      }
+      if (await fetchWorkerAccount(id)) { notify(`[${id}] 는 이미 발급된 ID입니다.`, "err"); return; }
       await saveWorkerAccount(id, { name: "", memo: memo.trim(), active: true, createdAt: nowStr() });
       setMemo("");
       setCustomId("");
@@ -23151,57 +23142,136 @@ function WorkerAccountManager({ notify }) {
     navigator.clipboard.writeText(id).then(() => notify(`ID [${id}] 복사됨`, "ok"));
   };
 
-  const small = { padding: "4px 10px", borderRadius: 6, fontSize: 11.5, fontWeight: 700, cursor: "pointer", border: "1px solid #274460", background: "#0B1C2C", color: "#9FB4C7" };
+  const statusOfWorker = (w) => (w.active === false ? "off" : w.name ? "used" : "unused");
+  const counts = { all: list.length, used: 0, unused: 0, off: 0 };
+  list.forEach((w) => { counts[statusOfWorker(w)] += 1; });
+
+  // ID 끝의 숫자를 떼고 같은 이름끼리 묶기 (예: 울산에이원1~9 → 울산에이원)
+  const AUTO = "자동 발급 ID";
+  const groupOf = (id) => (/^W[A-HJ-NP-Z2-9]{6}$/.test(id) ? AUTO : id.replace(/[-_]?\d+$/, "") || "기타");
+
+  const q = search.trim().toLowerCase();
+  const groups = {};
+  list
+    .filter((w) => filter === "all" || statusOfWorker(w) === filter)
+    .filter((w) => !q || [w.id, w.name, w.memo].some((v) => String(v || "").toLowerCase().includes(q)))
+    .sort((a, b) => a.id.localeCompare(b.id, "ko", { numeric: true }))
+    .forEach((w) => { (groups[groupOf(w.id)] = groups[groupOf(w.id)] || []).push(w); });
+  const groupNames = Object.keys(groups).sort((a, b) => (a === AUTO) - (b === AUTO) || a.localeCompare(b, "ko"));
+
+  const iconBtn = {
+    flex: 1, height: 30, borderRadius: 7, fontSize: 11.5, fontWeight: 700, cursor: "pointer",
+    border: "1px solid #274460", background: "transparent", color: "#9FB4C7",
+  };
+  const STATUS = {
+    used: { label: "사용중", color: "#35D08C" },
+    unused: { label: "미설정", color: "#7F97AC" },
+    off: { label: "정지", color: "#EF5350" },
+  };
 
   return (
     <Card style={{ padding: 18 }}>
       <div style={{ fontSize: 14.5, fontWeight: 800, color: "var(--text-primary)", marginBottom: 4 }}>🔑 작업자 ID 발급 / 관리</div>
-      <div style={{ fontSize: 12, color: "#7F97AC", marginBottom: 14, lineHeight: 1.5 }}>
-        발급한 ID를 작업자에게 나눠주세요. 작업자가 처음 로그인할 때 이름을 직접 설정하고, 이후 그 기기에서는 자동 로그인됩니다.
+      <div style={{ fontSize: 12, color: "#7F97AC", marginBottom: 14 }}>
+        발급한 ID를 작업자에게 나눠주세요. 처음 로그인할 때 이름을 정하면 그 기기는 자동 로그인됩니다.
       </div>
 
-      <div style={{ display: "flex", gap: 8, marginBottom: 14 }}>
-                <input
-          style={{ ...inputStyle, width: 170, textTransform: "uppercase" }}
+      {/* 발급 */}
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", padding: 12, marginBottom: 14, borderRadius: 10, background: "#0B1C2C", border: "1px solid #1F3B54" }}>
+        <input
+          style={{ ...inputStyle, flex: "1 1 180px", width: "auto", textTransform: "uppercase" }}
           value={customId}
           onChange={(e) => setCustomId(e.target.value)}
           placeholder="원하는 ID (비우면 자동)"
           autoComplete="off"
         />
         <input
-          style={{ ...inputStyle, flex: 1 }}
+          style={{ ...inputStyle, flex: "3 1 240px", width: "auto" }}
           value={memo}
           onChange={(e) => setMemo(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && create()}
-          placeholder="배정 메모 (선택) 예: 울산에이원 결선팀"
+          placeholder="배정 메모 (선택) 예: 결선팀"
         />
         <Btn onClick={create}><Plus size={16} />ID 발급</Btn>
+      </div>
+
+      {/* 필터 + 검색 */}
+      <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginBottom: 12 }}>
+        {[["all", "전체"], ["used", "사용중"], ["unused", "미설정"], ["off", "정지"]].map(([id, label]) => {
+          const on = filter === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setFilter(id)}
+              style={{
+                height: 32, padding: "0 14px", borderRadius: 8, fontSize: 12.5, fontWeight: 700, cursor: "pointer",
+                border: `1px solid ${on ? "#3B82F6" : "#274460"}`,
+                background: on ? "#3B82F626" : "transparent",
+                color: on ? "#3B82F6" : "#7F97AC",
+              }}
+            >
+              {label} {counts[id]}
+            </button>
+          );
+        })}
+        <input
+          style={{ ...inputStyle, flex: "1 1 180px", width: "auto", height: 32, padding: "4px 12px", fontSize: 13 }}
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="ID, 이름, 메모 검색"
+        />
       </div>
 
       {loading ? (
         <div style={{ color: "#5E86A3", fontSize: 12.5 }}>불러오는 중...</div>
       ) : list.length === 0 ? (
         <EmptyState icon={Lock} text="발급된 ID가 없습니다. 위에서 'ID 발급'을 눌러보세요." color="#5E86A3" />
+      ) : groupNames.length === 0 ? (
+        <EmptyState icon={Search} text="조건에 맞는 ID가 없습니다." color="#5E86A3" />
       ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-          {list.map((w) => {
-            const off = w.active === false;
+        <div style={{ maxHeight: 520, overflowY: "auto", paddingRight: 4 }}>
+          {groupNames.map((g) => {
+            const open = !!q || !closed[g];
             return (
-              <div key={w.id} style={{
-                display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", padding: "8px 12px", borderRadius: 8,
-                background: "#0B1C2C", border: `1px solid ${off ? "#4A2A2A" : "#1F3B54"}`, opacity: off ? 0.6 : 1,
-              }}>
-                <b style={{ fontFamily: "IBM Plex Mono", fontSize: 14, color: "#F5A623", letterSpacing: 1 }}>{w.id}</b>
-                <span style={{ fontSize: 13, color: w.name ? "#38BDF8" : "#5E86A3", fontWeight: 700 }}>
-                  {w.name || "(이름 미설정)"}
-                </span>
-                {w.memo && <span style={{ fontSize: 11.5, color: "#7F97AC" }}>{w.memo}</span>}
-                {off && <span style={{ fontSize: 11, color: "#EF5350", fontWeight: 700 }}>정지됨</span>}
-                <span style={{ marginLeft: "auto", display: "flex", gap: 6 }}>
-                  <button type="button" style={small} onClick={() => copyId(w.id)}>복사</button>
-                  <button type="button" style={small} onClick={() => toggleActive(w)}>{off ? "재개" : "정지"}</button>
-                  <button type="button" style={{ ...small, color: "#EF5350", borderColor: "#4A2A2A" }} onClick={() => remove(w)}>삭제</button>
-                </span>
+              <div key={g} style={{ marginBottom: 14 }}>
+                <button
+                  type="button"
+                  onClick={() => setClosed((p) => ({ ...p, [g]: !p[g] }))}
+                  style={{ display: "flex", alignItems: "center", gap: 8, width: "100%", background: "none", border: "none", padding: "4px 0", marginBottom: 6, cursor: "pointer", color: "var(--text-primary)", fontSize: 13, fontWeight: 800 }}
+                >
+                  <span style={{ fontSize: 10, color: "#7F97AC" }}>{open ? "▼" : "▶"}</span>
+                  {g}
+                  <span style={{ fontSize: 11.5, color: "#7F97AC", fontWeight: 600 }}>{groups[g].length}개</span>
+                </button>
+
+                {open && (
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(210px, 1fr))", gap: 8 }}>
+                    {groups[g].map((w) => {
+                      const s = STATUS[statusOfWorker(w)];
+                      const off = w.active === false;
+                      return (
+                        <div key={w.id} style={{ padding: 10, borderRadius: 10, background: "#0B1C2C", border: "1px solid #1F3B54" }}>
+                          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                            <b style={{ fontSize: 14, color: "#F5A623", wordBreak: "break-all", opacity: off ? 0.5 : 1 }}>{w.id}</b>
+                            <span style={{ flexShrink: 0, fontSize: 10.5, fontWeight: 700, padding: "2px 8px", borderRadius: 999, color: s.color, background: `${s.color}1f` }}>{s.label}</span>
+                          </div>
+                          <div style={{ fontSize: 13, fontWeight: 700, marginTop: 6, color: w.name ? "#38BDF8" : "#5E86A3" }}>
+                            {w.name || "이름 없음"}
+                          </div>
+                          <div title={w.memo || ""} style={{ fontSize: 11.5, color: "#7F97AC", height: 17, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                            {w.memo}
+                          </div>
+                          <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
+                            <button type="button" style={iconBtn} onClick={() => copyId(w.id)}>복사</button>
+                            <button type="button" style={iconBtn} onClick={() => toggleActive(w)}>{off ? "재개" : "정지"}</button>
+                            <button type="button" style={{ ...iconBtn, color: "#EF5350" }} onClick={() => remove(w)}>삭제</button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             );
           })}

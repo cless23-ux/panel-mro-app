@@ -23102,7 +23102,7 @@ function WorkerAccountManager({ notify }) {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("all"); // all | used | unused | off
-  const [closed, setClosed] = useState({});    // 접어 둔 그룹
+  const [opened, setOpened] = useState({});    // 펼쳐 둔 그룹
 
   const load = useCallback(async () => {
     try {
@@ -23245,12 +23245,12 @@ function WorkerAccountManager({ notify }) {
       ) : (
         <div style={{ maxHeight: 520, overflowY: "auto", paddingRight: 4 }}>
           {groupNames.map((g) => {
-            const open = !!q || !closed[g];
+            const open = !!q || !!opened[g];
             return (
               <div key={g} style={{ marginBottom: 14 }}>
                 <button
                   type="button"
-                  onClick={() => setClosed((p) => ({ ...p, [g]: !p[g] }))}
+                  onClick={() => setOpened((p) => ({ ...p, [g]: !p[g] }))}
                   style={{ display: "flex", alignItems: "center", gap: 8, width: "100%", background: "none", border: "none", padding: "4px 0", marginBottom: 6, cursor: "pointer", color: "var(--text-primary)", fontSize: 13, fontWeight: 800 }}
                 >
                   <span style={{ fontSize: 10, color: "#7F97AC" }}>{open ? "▼" : "▶"}</span>

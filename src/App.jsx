@@ -4798,7 +4798,20 @@ function AppInner() {
         }
         .app-container.light-mode .mobile-bottom-nav { background: #FFFFFF !important; border-top: 1px solid #E3E9F0 !important; }
         .app-container.light-mode .app-modal-overlay > div { border: 1px solid #E3E9F0 !important; }
-
+/* ===== 판넬 공정표: 마우스 올린 줄 강조 ===== */
+.app-container .prog-panel-wrap table tbody tr:hover,
+.app-container .prog-panel-wrap table tbody tr:focus-within {
+  background: rgba(59,130,246,.38) !important;
+}
+.app-container .prog-panel-wrap table tbody tr:hover td:first-child,
+.app-container .prog-panel-wrap table tbody tr:focus-within td:first-child {
+  box-shadow: inset 5px 0 0 #FACC15;
+}
+.app-container .prog-panel-wrap table tbody tr:hover td:nth-child(2) {
+  color: #FACC15 !important;
+  font-size: 15px !important;
+  font-weight: 800;
+}
         /* ===== 시안 C (어두운 화면) : 차콜 + 골드 ===== */
         .app-container:not(.light-mode) {
           --bg-page: #16171A;

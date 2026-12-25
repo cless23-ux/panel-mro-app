@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { flushSync } from "react-dom";
 import { supabase } from './supabaseClient';
+import FolderSheetPanel, { moveFolderSheets, countFolderSheets } from './FolderSheet';
 
 /* ---------------- 폰트 및 초기 데이터 ---------------- */
 const FONT_LINK =
@@ -8167,6 +8168,7 @@ const filteredTotalText = useMemo(() => {
   const PROG_NONE = "__none";
   const [progFolder, setProgFolder] = useState(""); // "" = 폴더 목록(첫 화면)
   const [progShipFilter, setProgShipFilter] = useState("");
+  const [folderTab, setFolderTab] = useState("basic");
   const [isMobile, setIsMobile] = useState(() => typeof window !== "undefined" && window.innerWidth <= 768);
   useEffect(() => {
     const onResize = () => setIsMobile(window.innerWidth <= 768);
@@ -8266,6 +8268,7 @@ const filteredTotalText = useMemo(() => {
   };
 
   const chooseFolder = (id) => {
+    setFolderTab("basic");
     setProgFolder(!id || id === "__all" ? "" : id);
     if (!id || id === "__all") setProgAccess("view");
     setProgShipFilter("");
@@ -8390,6 +8393,7 @@ const filteredTotalText = useMemo(() => {
       alert(`폴더 안에 공정 ${inside}건이 있어서 삭제할 수 없습니다.\n공정을 모두 삭제하거나 다른 폴더로 옮긴 뒤 삭제해주세요.`);
       return;
     }
+    if (await countFolderSheets(f.id)) { alert("폴더 안의 엑셀 시트를 먼저 삭제해주세요."); return; }
     if (!window.confirm(`[${f.label}] 폴더를 삭제할까요?`)) return;
 
     setFolderStore((prev) => prev.filter((x) => x.name !== f.id));
@@ -8440,6 +8444,7 @@ const filteredTotalText = useMemo(() => {
       if (up.error) throw up.error;
       const del = await supabase.from("ship_issue_admin").delete().eq("key", `progfolder:${f.id}`);
       if (del.error) throw del.error;
+      await moveFolderSheets(f.id, name);
 
       for (let i = 0; i < rows.length; i += 100) {
         const chunk = rows.slice(i, i + 100).map((r) => {
@@ -8639,7 +8644,13 @@ const filteredTotalText = useMemo(() => {
         <StatCard label="안전재고 미달" value={items.filter((i) => statusOf(i) === "danger").length} unit="종" icon={AlertTriangle} color="#EF5350" onClick={() => setShortageModal(true)} />
       </div>
 
-      {isProgressPage && isMobile && (
+      {isProgressPage && progFolder !== "" && (
+  <FolderSheetPanel key={progFolder} folder={progFolder} readOnly={progReadOnly}
+    tab={folderTab} setTab={setFolderTab} onBack={() => chooseFolder("")}
+    onAdmin={() => requireAdmin(() => setProgAccess("admin"))} />
+)}
+
+{isProgressPage && isMobile && folderTab !== "sheet" && (
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           {progFolder === "" ? (
             <>
@@ -8866,7 +8877,7 @@ const filteredTotalText = useMemo(() => {
         </div>
       )}
 
-      <div className="dash-grid" ref={gridRef} style={isProgressPage && isMobile ? { display: "none" } : undefined}>
+      <div className="dash-grid" ref={gridRef} style={isProgressPage && (isMobile || folderTab === "sheet") ? { display: "none" } : undefined}>
                 {/* 공정 진행 현황 (호선별 전체 공정률 + 착수일) */}
         <Card className="dash-overview" style={{ padding: 14, ...panelStyle("overview") }} {...panelDrag("overview")}>
           {renderChrome("overview")}
@@ -20687,7 +20698,9 @@ function ShipIssueAdminView({
   .not("key", "like", "stockedit:%")
   .not("key", "like", "order:%")
   .not("key", "like", "rawborrow:%")
-  .not("key", "like", "worker:%");
+  .not("key", "like", "worker:%")
+.not("key", "like", "psheet:%")
+.not("key", "like", "pcell:%");
         if (error) {
           console.warn("ship_issue_admin 조회 실패:", error);
         } else {

@@ -253,11 +253,15 @@ const btn = (on) => ({ padding: "7px 13px", borderRadius: 8, cursor: "pointer", 
 export default function FolderSheetPanel({ folder, readOnly, tab, setTab, onBack, onAdmin }) {
   const [sheets, setSheets] = useState([]);
   const [activeId, setActiveId] = useState("");
+  const [openFile, setOpenFile] = useState("");
   const [edits, setEdits] = useState({});
   const [editing, setEditing] = useState("");
   const [busy, setBusy] = useState(false);
   const fileRef = useRef(null);
-  const sheet = sheets.find((s) => s.id === activeId) || sheets[0];
+  const fileOf = (s) => s.file || s.title;
+  const files = [...new Set(sheets.map(fileOf))];
+  const fileSheets = sheets.filter((s) => fileOf(s) === openFile);
+  const sheet = fileSheets.find((s) => s.id === activeId) || fileSheets[0];
 
   const load = useCallback(async () => {
     const rows = await fetchPrefix(`psheet:${folder}:`);
@@ -265,7 +269,7 @@ export default function FolderSheetPanel({ folder, readOnly, tab, setTab, onBack
     setSheets(list);
     return list;
   }, [folder]);
-  useEffect(() => { load().then((l) => l.length && setTab("sheet")).catch(console.error); }, [load, setTab]);
+  useEffect(() => { setTab("sheet"); load().catch(console.error); }, [load, setTab]);
 
   useEffect(() => {
     if (!sheet?.id || tab !== "sheet") return undefined;
@@ -294,14 +298,13 @@ export default function FolderSheetPanel({ folder, readOnly, tab, setTab, onBack
       const wb = new ExcelJS.Workbook();
       await wb.xlsx.load(await file.arrayBuffer());
       const parsed = wb.worksheets.filter((w) => w.state === "visible" && w.rowCount).map((w) => parseSheet(wb, w));
-      const same = sheets.filter((s) => parsed.some((p) => p.title === s.title));
-      if (same.length && !window.confirm(`같은 이름의 시트(${same.map((s) => s.title).join(", ")})를 새 파일로 바꿀까요?\n앱에서 고친 값도 새 파일 값으로 바뀝니다.`)) return;
+      const same = sheets.filter((s) => fileOf(s) === file.name);
+      if (same.length && !window.confirm(`[${file.name}] 파일이 이미 있습니다. 새 파일로 바꿀까요?\n앱에서 고친 값도 새 파일 값으로 바뀝니다.`)) return;
       const stamp = Date.now().toString(36);
-      for (let i = 0; i < parsed.length; i++) await put(`psheet:${folder}:${stamp}${String(i).padStart(2, "0")}`, parsed[i]);
+      for (let i = 0; i < parsed.length; i++) await put(`psheet:${folder}:${stamp}${String(i).padStart(2, "0")}`, { ...parsed[i], file: file.name });
       for (const s of same) await removeSheet(s);
       await load();
-      setActiveId(`${stamp}00`);
-      setTab("sheet");
+      setOpenFile("");
     } catch (err) {
       console.error(err);
       alert(`불러오기 실패: ${err?.message || err}\n(.xlsx 파일만 지원합니다)`);
@@ -371,28 +374,64 @@ export default function FolderSheetPanel({ folder, readOnly, tab, setTab, onBack
     );
   };
 
-  const uploadButton = !readOnly && (
-    <button type="button" style={btn(false)} disabled={busy} onClick={() => fileRef.current.click()}>{busy ? "불러오는 중..." : "엑셀 불러오기"}</button>
+  const deleteFile = async (name) => {
+    if (!window.confirm(`[${name}] 파일을 삭제할까요?\n앱에서 입력한 값도 함께 지워집니다.`)) return;
+    try {
+      for (const s of sheets.filter((x) => fileOf(x) === name)) await removeSheet(s);
+      setOpenFile("");
+      await load();
+    } catch (err) { console.error(err); alert("삭제에 실패했습니다."); }
+  };
+  const open = (name) => { setOpenFile(name); setActiveId(""); setEditing(""); };
+  const toList = () => { setOpenFile(""); setEditing(""); setTab("sheet"); };
+  const label = folder === "__none" ? "미분류" : folder;
+  const tile = (key, icon, name, onClick, onDelete) => (
+    <div key={key} style={{ position: "relative" }}>
+      <button type="button" onClick={onClick} title={name}
+        style={{ width: "100%", height: "100%", padding: "16px 8px 12px", borderRadius: 10, cursor: "pointer", border: "1px solid var(--border-card)", background: "var(--bg-card-flat)", color: "var(--text-primary)" }}>
+        <div style={{ fontSize: 40, lineHeight: 1.2 }}>{icon}</div>
+        <div style={{ fontSize: 12.5, fontWeight: 700, wordBreak: "break-all", marginTop: 6 }}>{name}</div>
+      </button>
+      {onDelete && (
+        <button type="button" onClick={onDelete} aria-label={`${name} 삭제`}
+          style={{ position: "absolute", top: 4, right: 4, width: 28, height: 28, border: "none", background: "transparent", color: "#EF5350", cursor: "pointer" }}>✕</button>
+      )}
+    </div>
   );
 
   return (
     <div style={{ marginBottom: 10 }}>
       <input ref={fileRef} type="file" accept=".xlsx" style={{ display: "none" }} onChange={upload} />
-      <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginBottom: 8 }}>
-        {tab === "sheet" && <button type="button" style={btn(false)} onClick={onBack}>← 폴더</button>}
-        <button type="button" style={btn(tab !== "sheet")} onClick={() => setTab("basic")}>기본 공정표</button>
-        {sheets.map((s) => (
-          <button key={s.id} type="button" style={btn(tab === "sheet" && s.id === sheet?.id)} onClick={() => { setActiveId(s.id); setTab("sheet"); setEditing(""); }}>{s.title}</button>
-        ))}
-        {uploadButton}
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 10 }}>
+        {tab === "sheet" && !openFile && <button type="button" style={btn(false)} onClick={onBack}>← 폴더</button>}
+        {(tab !== "sheet" || openFile) && <button type="button" style={btn(false)} onClick={toList}>← 파일 목록</button>}
+        <b style={{ fontSize: 13.5, color: "var(--text-primary)", wordBreak: "break-all" }}>
+          📂 {label}{tab !== "sheet" ? " › 기본 공정표" : openFile ? ` › ${openFile}` : ""}
+        </b>
         {tab === "sheet" && readOnly && <button type="button" style={btn(false)} onClick={onAdmin}>읽기전용 · 관리자로 전환</button>}
-        {tab === "sheet" && sheet && <button type="button" style={btn(false)} onClick={() => exportSheet(sheet, makeValue(sheet, edits))}>엑셀 내보내기</button>}
-        {tab === "sheet" && sheet && !readOnly && (
-          <button type="button" style={{ ...btn(false), color: "#EF5350" }}
-            onClick={async () => { if (window.confirm(`[${sheet.title}] 시트를 삭제할까요?`)) { await removeSheet(sheet); const l = await load(); if (!l.length) setTab("basic"); } }}>시트 삭제</button>
+        {tab === "sheet" && !openFile && !readOnly && (
+          <button type="button" style={btn(true)} disabled={busy} onClick={() => fileRef.current.click()}>{busy ? "불러오는 중..." : "+ 엑셀 불러오기"}</button>
         )}
+        {tab === "sheet" && sheet && <button type="button" style={btn(false)} onClick={() => exportSheet(sheet, makeValue(sheet, edits))}>이 시트 내보내기</button>}
       </div>
-      {tab === "sheet" && sheet && renderTable()}
+
+      {tab === "sheet" && !openFile && (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(130px, 1fr))", gap: 10 }}>
+          {tile("__basic", "📋", "기본 공정표", () => setTab("basic"))}
+          {files.map((f) => tile(f, "📗", f, () => open(f), readOnly ? null : () => deleteFile(f)))}
+        </div>
+      )}
+
+      {tab === "sheet" && sheet && (
+        <>
+          {renderTable()}
+          <div style={{ display: "flex", gap: 4, overflowX: "auto", marginTop: 6 }}>
+            {fileSheets.map((s) => (
+              <button key={s.id} type="button" style={{ ...btn(s.id === sheet.id), whiteSpace: "nowrap" }} onClick={() => { setActiveId(s.id); setEditing(""); }}>{s.title}</button>
+            ))}
+          </div>
+        </>
+      )}
     </div>
   );
 }

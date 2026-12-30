@@ -2597,6 +2597,7 @@ const NAV = [
 ];
 
 /* 탭(메뉴창)별 네온 포인트 컬러 - 테두리/그로우에 사용 */
+const ADMIN_ONLY_IDS = ["master", "settings"]; // 관리자만 쓰는 메뉴
 const TAB_NEON = {
   dashboard: "#38BDF8",
   in: "#35D08C",
@@ -2715,6 +2716,7 @@ function AppInner() {
   const { requests: urgentRequests, addRequest: addUrgentRequest, resolveRequest: resolveUrgentRequest } = useUrgentRequests();
 
   const { hiddenNavIds, toggleHiddenNav } = useNavVisibility();
+  const isAdmin = isAdminSession();
   
   /* 발주 보관함 상태 (자재코드 및 정보 담기) */
   const [cartItems, setCartItems] = useState(() => {
@@ -3050,6 +3052,11 @@ function AppInner() {
   }
 
   if (next === tab) return;
+
+  if (ADMIN_ONLY_IDS.includes(next) && !isAdmin) {
+    notify("관리자만 사용할 수 있는 메뉴입니다. 관리자 로그인을 해주세요.", "err");
+    return;
+  }
 
   const targetNav = NAV.find((n) => n.id === next);
 
@@ -4964,7 +4971,7 @@ function AppInner() {
         )}
         <WorkerBadge />
                 <nav className="sidebar-nav" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-          {NAV.filter((n) => !n.mobileTopOnly && (n.id === "settings" || !hiddenNavIds.includes(n.id))).map((n) => {
+          {NAV.filter((n) => !n.mobileTopOnly && (isAdmin || !ADMIN_ONLY_IDS.includes(n.id)) && (n.id === "settings" || !hiddenNavIds.includes(n.id))).map((n) => {
             const active = tab === n.id;
             const Icon = n.icon;
             return (
@@ -10508,7 +10515,7 @@ function Header({ title, subtitle }) {
 
 /* ---------------- 🎄 크리스마스 이벤트 설정 ---------------- */
 const XMAS_START = "2026-12-01"; // 시작일 (이 날부터 켜짐)
-const XMAS_END = "2026-12-31";   // 종료일 (이 날까지 켜짐)
+const XMAS_END = "2026-12-25";   // 종료일 (이 날까지 켜짐)
 const XMAS_FORCE = null;         // true: 항상 켜기(미리보기용) / false: 항상 끄기 / null: 기간 자동
 function isXmasEvent() {
   if (XMAS_FORCE === true) return true;

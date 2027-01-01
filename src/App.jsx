@@ -11,6 +11,7 @@ import {
 import { flushSync } from "react-dom";
 import { supabase } from './supabaseClient';
 import FolderSheetPanel, { moveFolderSheets, countFolderSheets } from './FolderSheet';
+import MyOutList from './MyOutList';
 
 /* ---------------- 폰트 및 초기 데이터 ---------------- */
 const FONT_LINK =
@@ -11113,6 +11114,7 @@ if (!returnProject.trim()) { notify("프로젝트를 입력해주세요.", "err"
 
   /* ---------- 반납 취소 (신규) ---------- */
   const cancelReturnTx = async (targetTx) => {
+        if (String(targetTx.reason).includes("MRO_TR:")) { notify("이관 건은 '내 불출 목록'에서 이관취소 해주세요.", "err"); return; }
     if (!window.confirm(
       `[${targetTx.itemName}] ${targetTx.qty}${targetTx.unit} 반납 내역을 취소하시겠습니까? (재고에서 다시 차감됩니다)`
     )) return;
@@ -11998,7 +12000,7 @@ const canSubmitReturn =
                       <div style={{ display: "flex", gap: 6, flexShrink: 0, marginLeft: "auto" }}>
                         <button
                           onClick={() => cancelOutTx(t)}
-                          disabled={isReversedOutTx(t)}
+                          disabled={isReversedOutTx(t) || String(t.reason).includes("MRO_TR:")}
                           style={{
                             background: isReversedOutTx(t) ? "#26352D" : "#123626",
                             border: `1px solid ${isReversedOutTx(t) ? "#607D6B" : "#2ECC71"}`,
@@ -12008,10 +12010,10 @@ const canSubmitReturn =
                             cursor: isReversedOutTx(t) ? "not-allowed" : "pointer",
                             fontSize: 11.5,
                             fontWeight: 600,
-                            opacity: isReversedOutTx(t) ? 0.8 : 1,
+                            opacity: String(t.reason).includes("MRO_TR:") ? 0.45 : isReversedOutTx(t) ? 0.8 : 1,
                           }}
                         >
-                          {isReversedOutTx(t) ? "원복완료" : "원복"}
+                          {String(t.reason).includes("MRO_TR:") ? "이관됨" : isReversedOutTx(t) ? "원복완료" : "원복"}
                         </button>                        
                       </div>
                     </div>
@@ -12108,6 +12110,17 @@ const canSubmitReturn =
               </>
             )
           ))}
+                    <MyOutList
+            txs={txs}
+            shipOptions={shipOptions}
+            projectOptions={projectOptions}
+            workerOptions={workerOptions}
+            notify={notify}
+            reloadItems={reloadItems}
+            reloadTxs={reloadTxs}
+            apply={applyStockTransactionsAtomic}
+                        Combo={StrictAutocompleteInput}
+          />
         </Card>
       </div>
     </div>
@@ -21355,6 +21368,7 @@ const remainOf = (m) => (
 
   // 잘못 등록한 불출 원복 (재고 복구 + 집계에서 제외)
   const cancelOut = async (t, netTotal) => {
+        if (String(t.reason).includes("MRO_TR:")) { notify("이관 건은 '내 불출 목록'에서 이관취소 해주세요.", "err"); return; }
     const qtyNum = Number(t.qty) || 0;
     // 반납 기록이 있어 이 불출을 취소하면 순불출이 마이너스가 되는 경우 막기 (재고 이중 증가 방지)
     if (netTotal !== undefined && netTotal - qtyNum < 0) {
@@ -21391,6 +21405,7 @@ const remainOf = (m) => (
 
   // 잘못 등록한 반납 취소 (재고에서 다시 차감 + 반납 기록 삭제)
   const cancelReturn = async (t) => {
+        if (String(t.reason).includes("MRO_TR:")) { notify("이관 건은 '내 불출 목록'에서 이관취소 해주세요.", "err"); return; }
     const master = (items || []).find(
       (i) => String(i.code).trim().toUpperCase() === String(t.itemCode).trim().toUpperCase()
     );

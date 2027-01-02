@@ -11,7 +11,7 @@ import {
 import { flushSync } from "react-dom";
 import { supabase } from './supabaseClient';
 import FolderSheetPanel, { moveFolderSheets, countFolderSheets } from './FolderSheet';
-import MyOutList from './MyOutList';
+import MyOutList, { isTransferredOut } from './MyOutList';
 
 /* ---------------- 폰트 및 초기 데이터 ---------------- */
 const FONT_LINK =
@@ -11033,6 +11033,9 @@ if (!returnProject.trim()) { notify("프로젝트를 입력해주세요.", "err"
   };
 
   const cancelOutTx = async (targetTx) => {
+        try {
+      if (await isTransferredOut(targetTx)) { notify("이관한 수량이 있어 원복할 수 없습니다. 먼저 이관취소를 해주세요.", "err"); return; }
+    } catch (e) { notify("이관 여부를 확인하지 못했습니다. 다시 시도해주세요.", "err"); return; }
     if (isReversedOutTx(targetTx)) {
       notify("이미 원복 처리된 불출 이력입니다.", "info");
       return;

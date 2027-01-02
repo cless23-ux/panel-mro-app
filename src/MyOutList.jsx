@@ -24,6 +24,20 @@ const box = { background: "#0B1C2C", border: "1px solid #274460", borderRadius: 
 const input = { background: "#0B1C2C", border: "1px solid #26445F", borderRadius: 8, color: "#E7EEF5", padding: "8px 10px", fontSize: 14, width: "100%", boxSizing: "border-box" };
 const button = { borderRadius: 7, border: "1px solid #38BDF8", background: "#38BDF81a", color: "#7DD3FC", padding: "7px 12px", fontSize: 12.5, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap" };
 
+// 원복하면 이관해 준 수량까지 되돌아가는 출고인지 확인
+export async function isTransferredOut(tx) {
+  if (!supabase) return false;
+  const { data, error } = await supabase
+    .from("transactions").select("type, qty, project, reason, deleted")
+    .eq("shipNo", tx.shipNo).eq("itemCode", tx.itemCode).in("type", ["out", "return"]);
+  if (error) throw error;
+  const list = data.filter((t) => clean(t.project) === clean(tx.project) &&
+    (t.type === "out" ? !String(t.reason || "").includes("MRO_REVERSED_OUT:") : t.deleted !== true));
+  if (!list.some((t) => t.type === "return" && trId(t))) return false;
+  const net = list.reduce((s, t) => s + (t.type === "out" ? 1 : -1) * (Number(t.qty) || 0), 0);
+  return round(net - Number(tx.qty)) < 0;
+}
+
 export default function MyOutList({ txs, shipOptions = [], projectOptions = [], workerOptions = [], notify, reloadItems, reloadTxs, apply, Combo }) {
   const [rows, setRows] = useState([]);
   const [who, setWho] = useState(() => {
@@ -52,7 +66,9 @@ export default function MyOutList({ txs, shipOptions = [], projectOptions = [], 
       t.type === "out" ? !String(t.reason || "").includes("MRO_REVERSED_OUT:") : t.deleted !== true));
   }, [notify]);
 
-  useEffect(() => { load(); }, [load, txs]);
+  // 30초마다 전체를 다시 받지 않도록, 내용이 바뀐 때만 다시 조회
+  const txsKey = useMemo(() => (txs || []).map((t) => `${t.id}${t.reason || ""}`).join(), [txs]);
+  useEffect(() => { load(); }, [load, txsKey]);
 
   // 호선별 → (프로젝트 + 자재)별 남은 수량
   const ships = useMemo(() => {
